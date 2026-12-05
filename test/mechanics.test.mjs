@@ -216,5 +216,158 @@ function planetPos(game, planet) {
   check('score: discoveries + data + credits tally', score.total === 25 + 20 + 40, `total ${score.total}`);
 }
 
+// --- 11. Crew roster: six officers with abilities -----------------------------
+{
+  const { CREW } = await import('../game/src/config.js');
+  check('crew: six officers', CREW.length === 6, `found ${CREW.length}`);
+  check('crew: lyra and momo join the roster', CREW.some((c) => c.id === 'lyra') && CREW.some((c) => c.id === 'momo'));
+  check('crew: every officer has an ability with a cooldown', CREW.every((c) => c.ability && c.ability.cooldown > 0 && c.ability.name));
+  check('crew: ability keys are 1-6', CREW.map((c) => c.ability.key).join('') === '123456');
+  check('crew: every officer has dialogue lines', CREW.every((c) => c.lines && c.lines.length >= 2));
+}
+
+// --- 12. Sector: themes, storms, derelicts ------------------------------------
+{
+  const a = generateSector(createRandom(1));
+  const b = generateSector(createRandom(1));
+  check('sector v2: same seed gives identical storms and derelicts', JSON.stringify(a) === JSON.stringify(b));
+  check('sector v2: every system has a theme', a.systems.every((s) => ['ember', 'ice', 'verdant', 'void'].includes(s.theme)));
+  const stormCount = a.systems.reduce((n, s) => n + s.storms.length, 0);
+  check('sector v2: ion storms exist', stormCount >= 3, `found ${stormCount}`);
+  const wreckCount = a.systems.reduce((n, s) => n + s.derelicts.length, 0);
+  check('sector v2: derelict ships exist', wreckCount >= 1, `found ${wreckCount}`);
+  check('sector v2: home system has no storms or wrecks', a.systems[0].storms.length === 0 && a.systems[0].derelicts.length === 0);
+  check('sector v2: planets carry surface and ring data', a.systems.every((s) => s.planets.every((p) => typeof p.surfaceSeed === 'number' && typeof p.ring === 'boolean')));
+}
+
+// --- 13. Gravity slingshot -----------------------------------------------------
+{
+  const game = createGame(1);
+  game.state.screen = SCREEN_FLIGHT;
+  flyShipTo(game, 480 + 100, 270);
+  const dataBefore = game.state.data;
+  for (let i = 0; i < 180; i += 1) game.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+  check('slingshot: charge in the ring triggers an assist', game.state.stats.assists >= 1, `assists ${game.state.stats.assists}`);
+  check('slingshot: assist pays bonus survey data', game.state.data >= dataBefore + 15, `data ${game.state.data}`);
+  check('slingshot: assist starts a cooldown', game.state.slingshot.cooldown > 0);
+}
+
+// --- 14. Ion storms ------------------------------------------------------------
+{
+  const game = createGame(1);
+  const sys = game.state.sector.systems.find((s) => s.storms.length > 0);
+  game.warpTo(sys.index);
+  const storm = sys.storms[0];
+  const { stormPosition } = await import('../game/src/sector.js');
+  const sp = stormPosition(sys, storm, game.state.time);
+  // Park just inside the storm but outside the calm core: hull should fall.
+  flyShipTo(game, sp.x + storm.radius * 0.7, sp.y);
+  const hullBefore = game.state.hull;
+  for (let i = 0; i < 60; i += 1) game.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+  check('storm: hull drains inside a storm', game.state.hull < hullBefore, `hull ${game.state.hull}`);
+  // The calm core hides a cache, collected once.
+  const game2 = createGame(1);
+  const sys2 = game2.state.sector.systems.find((s) => s.storms.length > 0);
+  game2.warpTo(sys2.index);
+  const storm2 = sys2.storms[0];
+  const sp2 = stormPosition(sys2, storm2, game2.state.time);
+  flyShipTo(game2, sp2.x, sp2.y);
+  const dataBefore = game2.state.data;
+  game2.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+  check('storm: core cache pays +40 data once', game2.state.data === dataBefore + 40 && storm2.coreTaken, `data ${game2.state.data}`);
+  // Ambassador Veylara's Accord suspends storm damage.
+  const game3 = createGame(1);
+  const sys3 = game3.state.sector.systems.find((s) => s.storms.length > 0);
+  game3.warpTo(sys3.index);
+  game3.useAbility('lyra');
+  const storm3 = sys3.storms[0];
+  const sp3 = stormPosition(sys3, storm3, game3.state.time);
+  flyShipTo(game3, sp3.x + storm3.radius * 0.7, sp3.y);
+  const hull3 = game3.state.hull;
+  for (let i = 0; i < 60; i += 1) game3.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+  check('storm: Starlight Accord blocks storm damage', game3.state.hull === hull3, `hull ${game3.state.hull}`);
+}
+
+// --- 15. Derelict boarding ------------------------------------------------------
+{
+  const game = createGame(1);
+  const sys = game.state.sector.systems.find((s) => s.derelicts.length > 0);
+  game.warpTo(sys.index);
+  const { derelictPosition } = await import('../game/src/sector.js');
+  const wreck = sys.derelicts[0];
+  const dp = derelictPosition(sys, wreck, game.state.time);
+  flyShipTo(game, dp.x, dp.y);
+  const boarded = game.boardDerelict();
+  check('derelict: boarding opens an event', boarded.ok === true && game.state.screen === SCREEN_EVENT && game.state.event !== null);
+  check('derelict: boarding event has 3 options', game.state.event.options.length === 3);
+  const creditsBefore = game.state.credits;
+  const dataBefore = game.state.data;
+  game.chooseEventOption(0);
+  check('derelict: salvage pays credits and data', game.state.credits === creditsBefore + 30 && game.state.data === dataBefore + 25, `credits ${game.state.credits} data ${game.state.data}`);
+  check('derelict: wreck marked boarded', wreck.boarded === true);
+  game.closeEvent();
+  check('derelict: closing returns to flight', game.state.screen === SCREEN_FLIGHT);
+  check('derelict: a boarded wreck cannot be boarded again', game.boardDerelict().ok === false);
+}
+
+// --- 16. Crew abilities ----------------------------------------------------------
+{
+  // Captain: Inspire scans the whole system at once.
+  const gAurora = createGame(1);
+  gAurora.warpTo(1);
+  const unscanned = gAurora.currentSystem().planets.length;
+  const resA = gAurora.useAbility('aurora');
+  check('ability: Inspire scans the whole system', resA.ok && gAurora.state.scanned.length >= unscanned, `scanned ${gAurora.state.scanned.length}`);
+  check('ability: cooldown blocks an immediate reuse', gAurora.useAbility('aurora').ok === false);
+  // Engineer: Patch restores hull.
+  const gMira = createGame(1);
+  gMira.state.hull = 50;
+  const resM = gMira.useAbility('mira');
+  check('ability: Patch restores 30 hull', resM.ok && gMira.state.hull === 80, `hull ${gMira.state.hull}`);
+  // Comms: Signal Boost pays data at once.
+  const gMomo = createGame(1);
+  const resMo = gMomo.useAbility('momo');
+  check('ability: Signal Boost pays +30 data', resMo.ok && gMomo.state.data === 30);
+  // Xenologist: Decipher doubles the next anomaly scan.
+  const gIlya = createGame(1);
+  let anomalyPlanet = null;
+  let anomalySys = null;
+  for (const s of gIlya.state.sector.systems) {
+    const p = s.planets.find((pl) => pl.anomaly);
+    if (p) { anomalyPlanet = p; anomalySys = s; break; }
+  }
+  gIlya.warpTo(anomalySys.index);
+  const pos = planetPos(gIlya, anomalyPlanet);
+  flyShipTo(gIlya, pos.x, pos.y);
+  gIlya.useAbility('ilya');
+  const dataBefore = gIlya.state.data;
+  gIlya.scanPlanet();
+  check('ability: Decipher doubles anomaly scan data', gIlya.state.data === dataBefore + anomalyPlanet.data * 2, `data ${gIlya.state.data}`);
+  // Navigator: Star Chart warps for free.
+  const gSelene = createGame(1);
+  gSelene.state.selectedSystem = 2;
+  const fuelBefore = gSelene.state.fuel;
+  const resS = gSelene.useAbility('selene');
+  check('ability: Star Chart warps free', resS.ok && gSelene.state.systemIndex === 2 && gSelene.state.fuel === fuelBefore);
+  // Cooldowns tick down in flight.
+  const gCd = createGame(1);
+  gCd.useAbility('momo');
+  check('ability: cooldown starts at 45s', gCd.state.abilities.momo === 45);
+  for (let i = 0; i < 600; i += 1) gCd.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+  check('ability: cooldown ticks down in flight', gCd.state.abilities.momo < 45 && gCd.state.abilities.momo > 30, `cooldown ${gCd.state.abilities.momo}`);
+}
+
+// --- 17. v2 shot staging ---------------------------------------------------------
+{
+  const playGame = createGame(1);
+  const play = stageShot('play', playGame);
+  check('shot play v2: flight screen staged', play.screen === SCREEN_FLIGHT);
+  check('shot play v2: slingshot charge held in frame', playGame.state.slingshot.charge >= 0.5, `charge ${playGame.state.slingshot.charge}`);
+  check('shot play v2: discovery banner staged', playGame.state.fx.banner === 'GRAVITY ASSIST CHARGING');
+  check('shot play v2: officer cut-in staged', playGame.state.fx.cutIn === 'momo');
+  check('shot play v2: autopilot scanned at least one planet', playGame.state.stats.scans >= 1, `scans ${playGame.state.stats.scans}`);
+  check('shot play v2: expedition still alive', playGame.state.fuel > 0 && !playGame.state.result);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

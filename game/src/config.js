@@ -76,6 +76,11 @@ export const CREW = [
     uniform: '#1d2f57',
     trim: '#e8b64c',
     quote: 'The sector is ours to chart, ladies. Steady as she goes.',
+    ability: { name: 'Inspire', desc: 'Instantly scan every planet in this system', cooldown: 45, key: '1' },
+    lines: [
+      'Steady as she goes. The Corps does not rush — it arrives.',
+      'A captain is only as good as her crew. Mine are the best in the fleet.',
+    ],
   },
   {
     id: 'selene',
@@ -87,6 +92,11 @@ export const CREW = [
     uniform: '#24344d',
     trim: '#7fb3e8',
     quote: 'Every star has a lane. I simply refuse to get lost.',
+    ability: { name: 'Star Chart', desc: 'Warp to the selected system for free', cooldown: 60, key: '2' },
+    lines: [
+      'Every star has a lane. I simply refuse to get lost.',
+      'Plot it twice, fly it once. That is the whole secret of navigation.',
+    ],
   },
   {
     id: 'mira',
@@ -98,6 +108,11 @@ export const CREW = [
     uniform: '#33241f',
     trim: '#e87f7f',
     quote: 'She will hold together. I built her that way, Captain.',
+    ability: { name: 'Patch', desc: 'Emergency repair: restore 30 hull', cooldown: 40, key: '3' },
+    lines: [
+      'She will hold together. I built her that way, Captain.',
+      'A loose bolt is a promise of trouble. I keep no promises like that.',
+    ],
   },
   {
     id: 'ilya',
@@ -109,8 +124,78 @@ export const CREW = [
     uniform: '#2c2140',
     trim: '#a98fe8',
     quote: 'Something out here is calling. Science demands we answer.',
+    ability: { name: 'Decipher', desc: 'Double survey data from the next anomaly scan', cooldown: 35, key: '4' },
+    lines: [
+      'Something out here is calling. Science demands we answer.',
+      'A dead language is only dead until someone bothers to listen.',
+    ],
+  },
+  {
+    id: 'lyra',
+    name: 'Amb. Lyra Veylara',
+    role: 'Alien Liaison',
+    color: '#8fe8d8',
+    hair: '#cfd6e8',
+    skin: '#f0d0c0',
+    uniform: '#17384a',
+    trim: '#8fe8d8',
+    quote: 'My people have sailed these stars for a thousand years. Allow me to introduce you.',
+    ability: { name: 'Starlight Accord', desc: 'Ion storms are harmless for 25 seconds', cooldown: 50, key: '5' },
+    lines: [
+      'My people have sailed these stars for a thousand years. Allow me to introduce you.',
+      'The storms sing, Captain. One only needs to know the harmony.',
+    ],
+  },
+  {
+    id: 'momo',
+    name: 'Lt. Momo Tachibana',
+    role: 'Communications',
+    color: '#f2a0c8',
+    hair: '#e8a34c',
+    skin: '#f6d7bd',
+    uniform: '#40203a',
+    trim: '#f2a0c8',
+    quote: 'Comms are clear, Captain! Every frequency is singing today!',
+    ability: { name: 'Signal Boost', desc: 'Comms sweep: gain +30 survey data at once', cooldown: 45, key: '6' },
+    lines: [
+      'Comms are clear, Captain! Every frequency is singing today!',
+      'If it broadcasts, I can hear it. If it whispers, I can hear that too!',
+    ],
   },
 ];
+
+/** One rich palette per system theme, carried through map, flight and UI. */
+export const SYSTEM_THEMES = {
+  ember: { name: 'Ember', glow: '#ff9d5c', nebula: ['#7a2e1d', '#3d1a2e'], accent: '#ffb27f', sky: '#1a0d12' },
+  ice: { name: 'Ice', glow: '#8fd4ff', nebula: ['#1d3a5c', '#14263d'], accent: '#8fd4ff', sky: '#0a1220' },
+  verdant: { name: 'Verdant', glow: '#8fe89a', nebula: ['#1d4a2e', '#12303a'], accent: '#8fe89a', sky: '#0a1a12' },
+  void: { name: 'Void', glow: '#b48fe8', nebula: ['#2e1d4a', '#1a1030'], accent: '#b48fe8', sky: '#0d0a1a' },
+};
+
+/** Tuning for the v2 signature systems. */
+export const SLINGSHOT = {
+  inner: 62, // charge builds inside this distance from the star centre
+  outer: 150, // charge decays beyond this distance
+  chargeRate: 0.55, // charge per second while in the ring
+  decayRate: 0.8, // charge lost per second outside the ring
+  burstMult: 1.9, // velocity multiplier on release
+  burstCap: 520, // top speed right after a burst
+  dataBonus: 15, // survey data per gravity assist
+  cooldown: 6, // seconds before another assist can charge
+};
+
+export const STORM = {
+  damagePerSecond: 5,
+  drift: 26, // sideways drift force inside a storm
+  coreRadius: 16, // the calm eye holding the data cache
+  cacheData: 40,
+};
+
+export const DERELICT = {
+  dockRange: 48,
+  salvageCredits: 30,
+  salvageData: 25,
+};
 
 export const PALETTE = {
   backdrop: '#05070f',

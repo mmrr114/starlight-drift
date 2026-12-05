@@ -26,6 +26,8 @@ function planetName(random) {
   return `${name} ${pick(random, ROMAN)}`;
 }
 
+const THEME_KEYS = ['ember', 'ice', 'verdant', 'void'];
+
 /**
  * Build the whole sector. `random` is a seeded mulberry32 stream; calling this twice
  * with the same seed returns deep-equal sectors.
@@ -63,6 +65,12 @@ export function generateSector(random) {
         orbitSpeed: (0.02 + random() * 0.05) * (random() < 0.5 ? 1 : -1),
         radius: type === 'gas' ? 30 : 15 + int(random, 0, 9),
         resources: pick(random, ['Helium-3', 'Titanium', 'Exotic Spores', 'Rare Isotopes', 'Water Ice', 'Crystalline Ore']),
+        // Visual variety, seeded: rings on gas giants, moons on some worlds.
+        ring: type === 'gas' ? random() < 0.6 : random() < 0.12,
+        moons: random() < 0.45 ? 1 + int(random, 0, 1) : 0,
+        moonSeed: int(random, 0, 9999),
+        // Seeded surface detail so the same planet always looks the same.
+        surfaceSeed: int(random, 0, 9999),
       });
     }
     // One beacon per deep system, on its largest planet.
@@ -73,6 +81,32 @@ export function generateSector(random) {
       best.anomaly = 'Lost Ark Beacon';
       best.data += 40;
     }
+    // Ion storms: moving hazard zones in non-home systems; their calm cores hide caches.
+    const storms = [];
+    if (!isHome && random() < 0.8) {
+      const count = int(random, 1, 2);
+      for (let s = 0; s < count; s += 1) {
+        storms.push({
+          id: `${index}:storm:${s}`,
+          orbit: 150 + int(random, 0, 180),
+          angle: random() * Math.PI * 2,
+          orbitSpeed: (0.05 + random() * 0.06) * (random() < 0.5 ? 1 : -1),
+          radius: 42 + int(random, 0, 20),
+          coreTaken: false,
+        });
+      }
+    }
+    // Derelict ships: rare drifting wrecks to board.
+    const derelicts = [];
+    if (!isHome && random() < 0.4) {
+      derelicts.push({
+        id: `${index}:derelict:0`,
+        orbit: 130 + int(random, 0, 200),
+        angle: random() * Math.PI * 2,
+        orbitSpeed: (0.015 + random() * 0.02) * (random() < 0.5 ? 1 : -1),
+        boarded: false,
+      });
+    }
     return {
       index,
       name,
@@ -82,6 +116,9 @@ export function generateSector(random) {
       starRadius: 26 + int(random, 0, 10),
       map: MAP_SPOTS[index],
       planets,
+      theme: isHome ? 'void' : pick(random, THEME_KEYS),
+      storms,
+      derelicts,
     };
   });
   return { systems, seed: 0 };
@@ -93,5 +130,23 @@ export function planetPosition(system, planet, t) {
   return {
     x: 480 + Math.cos(a) * planet.orbit,
     y: 270 + Math.sin(a) * planet.orbit * 0.82,
+  };
+}
+
+/** Storm centre at flight time `t`, drifting on its own orbit around the star. */
+export function stormPosition(system, storm, t) {
+  const a = storm.angle + storm.orbitSpeed * t;
+  return {
+    x: 480 + Math.cos(a) * storm.orbit,
+    y: 270 + Math.sin(a) * storm.orbit * 0.82,
+  };
+}
+
+/** Derelict position at flight time `t`, drifting slowly on its own orbit. */
+export function derelictPosition(system, derelict, t) {
+  const a = derelict.angle + derelict.orbitSpeed * t;
+  return {
+    x: 480 + Math.cos(a) * derelict.orbit,
+    y: 270 + Math.sin(a) * derelict.orbit * 0.82,
   };
 }

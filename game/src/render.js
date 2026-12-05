@@ -1,22 +1,91 @@
 // Drawing only: the world's state and the current screen in, pixels out. The 960x540
-// playfield is scaled to fit the window and centred. All art is code-drawn: starfields,
-// planets, the survey ship, and sculpted portraits of the Astraea's officers in
+// playfield is scaled to fit the window and centred. All art is code-drawn: layered
+// parallax starfields with nebula clouds and galaxies, textured planets with
+// terminators and atmosphere rims, a detailed multi-part survey ship, ion storms,
+// derelict wrecks, and sculpted portraits of the Astraea's six officers in
 // fully-covering dress uniforms. Clickable buttons are reported through `hotspots`.
-import { CREW, ECONOMY, FIELD, FONT, PALETTE, PLANET_TYPES, UPGRADES } from './config.js';
+import { CREW, DERELICT, ECONOMY, FIELD, FONT, PALETTE, PLANET_TYPES, SLINGSHOT, STORM, SYSTEM_THEMES, UPGRADES } from './config.js';
 import { createRandom } from './random.js';
-import { planetPosition } from './sector.js';
+import { derelictPosition, planetPosition, stormPosition } from './sector.js';
 import {
   SCREEN_CODEX, SCREEN_EVENT, SCREEN_FLIGHT, SCREEN_RESULTS, SCREEN_STARMAP, SCREEN_STATION, SCREEN_TITLE,
 } from './world.js';
 
-const STARFIELD = (() => {
-  const rng = createRandom(99);
-  const stars = [];
-  for (let i = 0; i < 220; i += 1) {
-    stars.push({ x: rng() * FIELD.width, y: rng() * FIELD.height, r: 0.5 + rng() * 1.4, a: 0.25 + rng() * 0.75, tw: rng() * 6.28 });
-  }
-  return stars;
+// --- colour helpers ----------------------------------------------------------
+function hexRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function mix(hexA, hexB, t) {
+  const a = hexRgb(hexA);
+  const b = hexRgb(hexB);
+  const c = a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+function rgba(hex, alpha) {
+  const [r, g, b] = hexRgb(hex);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+// --- seeded backdrop art -----------------------------------------------------
+const STAR_LAYERS = (() => {
+  const layers = [];
+  const defs = [
+    { count: 130, size: [0.5, 1.0], alpha: [0.25, 0.6], drift: 2 },
+    { count: 80, size: [0.8, 1.6], alpha: [0.4, 0.85], drift: 5 },
+    { count: 34, size: [1.4, 2.4], alpha: [0.6, 1], drift: 10 },
+  ];
+  defs.forEach((def, li) => {
+    const rng = createRandom(99 + li * 17);
+    const stars = [];
+    for (let i = 0; i < def.count; i += 1) {
+      stars.push({
+        x: rng() * FIELD.width,
+        y: rng() * FIELD.height,
+        r: def.size[0] + rng() * (def.size[1] - def.size[0]),
+        a: def.alpha[0] + rng() * (def.alpha[1] - def.alpha[0]),
+        tw: rng() * 6.28,
+        tint: rng() < 0.2 ? '#ffd9a0' : rng() < 0.4 ? '#a0c8ff' : '#dfe8ff',
+      });
+    }
+    layers.push({ stars, drift: def.drift });
+  });
+  return layers;
 })();
+
+const NEBULA_CACHE = new Map();
+function nebulaFor(themeKey, seedNum) {
+  const key = `${themeKey}:${seedNum}`;
+  if (NEBULA_CACHE.has(key)) return NEBULA_CACHE.get(key);
+  const theme = SYSTEM_THEMES[themeKey] || SYSTEM_THEMES.void;
+  const rng = createRandom(seedNum * 31 + 7);
+  const blobs = [];
+  for (let i = 0; i < 6; i += 1) {
+    blobs.push({
+      x: rng() * FIELD.width,
+      y: rng() * FIELD.height,
+      r: 120 + rng() * 180,
+      color: theme.nebula[i % theme.nebula.length],
+      a: 0.10 + rng() * 0.12,
+    });
+  }
+  // Distant galaxies: small spiral smudges.
+  const galaxies = [];
+  for (let i = 0; i < 3; i += 1) {
+    galaxies.push({
+      x: 80 + rng() * (FIELD.width - 160),
+      y: 60 + rng() * (FIELD.height - 120),
+      r: 16 + rng() * 14,
+      rot: rng() * Math.PI,
+      color: theme.nebula[(i + 1) % theme.nebula.length],
+    });
+  }
+  const out = { blobs, galaxies };
+  NEBULA_CACHE.set(key, out);
+  return out;
+}
 
 function crewById(id) {
   return CREW.find((c) => c.id === id) || CREW[0];
@@ -27,6 +96,8 @@ export function createRenderer(canvas) {
   const view = { scale: 1, x: 0, y: 0 };
   const hotspots = [];
   const fonts = new Map();
+  // Engine-trail particles, visual only, keyed by frame time.
+  const trail = [];
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -67,61 +138,337 @@ export function createRenderer(canvas) {
     return { x, y, w, h };
   }
 
-  function starfield(time) {
-    context.fillStyle = PALETTE.backdrop;
+  /** Layered parallax starfield, nebula clouds and distant galaxies. */
+  function starfield(state, themeKey) {
+    const theme = SYSTEM_THEMES[themeKey] || SYSTEM_THEMES.void;
+    const time = state.time;
+    context.fillStyle = theme.sky;
     context.fillRect(0, 0, FIELD.width, FIELD.height);
-    for (const s of STARFIELD) {
-      const tw = 0.6 + 0.4 * Math.sin(time * 1.5 + s.tw);
-      context.globalAlpha = s.a * tw;
-      context.fillStyle = '#dfe8ff';
-      context.beginPath();
-      context.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-      context.fill();
+    const neb = nebulaFor(themeKey, state.sector ? state.sector.seed || 1 : 1);
+    for (const b of neb.blobs) {
+      const g = context.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
+      g.addColorStop(0, rgba(b.color, b.a));
+      g.addColorStop(1, rgba(b.color, 0));
+      context.fillStyle = g;
+      context.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
     }
+    for (const gal of neb.galaxies) {
+      context.save();
+      context.translate(gal.x, gal.y);
+      context.rotate(gal.rot);
+      context.globalAlpha = 0.16;
+      context.fillStyle = gal.color;
+      for (let i = 0; i < 3; i += 1) {
+        context.beginPath();
+        context.ellipse(0, 0, gal.r - i * 5, (gal.r - i * 5) * 0.36, 0, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.restore();
+    }
+    context.globalAlpha = 1;
+    const px = state.ship ? (state.ship.x - 480) * 0.03 : 0;
+    const py = state.ship ? (state.ship.y - 270) * 0.03 : 0;
+    STAR_LAYERS.forEach((layer, li) => {
+      const off = (time * layer.drift) % FIELD.width;
+      const par = (li + 1) * 0.5;
+      for (const s of layer.stars) {
+        const tw = 0.6 + 0.4 * Math.sin(time * 1.5 + s.tw);
+        let sx = s.x - off - px * par;
+        sx = ((sx % FIELD.width) + FIELD.width) % FIELD.width;
+        const sy = ((s.y - py * par) % FIELD.height + FIELD.height) % FIELD.height;
+        context.globalAlpha = s.a * tw;
+        context.fillStyle = s.tint;
+        context.beginPath();
+        context.arc(sx, sy, s.r, 0, Math.PI * 2);
+        context.fill();
+        if (li === 2 && s.r > 2) {
+          // Cross sparkle on the brightest near stars.
+          context.globalAlpha = s.a * tw * 0.5;
+          context.fillRect(sx - s.r * 3, sy - 0.5, s.r * 6, 1);
+          context.fillRect(sx - 0.5, sy - s.r * 3, 1, s.r * 6);
+        }
+      }
+    });
     context.globalAlpha = 1;
   }
 
-  function drawShip(x, y, angle, thrusting, scale) {
+  /** A textured planet: surface detail per type, terminator shading, atmosphere rim. */
+  function drawPlanetAt(x, y, radius, planet, time, lightAngle) {
+    const type = PLANET_TYPES[planet.type] || PLANET_TYPES.barren;
+    const r = radius;
+    const rng = createRandom(planet.surfaceSeed || 1);
+    const lx = Math.cos(lightAngle);
+    const ly = Math.sin(lightAngle);
+    context.save();
+    context.translate(x, y);
+    // Atmosphere rim glow.
+    context.beginPath();
+    context.arc(0, 0, r + 2.5, 0, Math.PI * 2);
+    context.strokeStyle = rgba(type.color, 0.55);
+    context.lineWidth = 2.5;
+    context.stroke();
+    context.beginPath();
+    context.arc(0, 0, r + 5, 0, Math.PI * 2);
+    context.strokeStyle = rgba(type.color, 0.18);
+    context.lineWidth = 4;
+    context.stroke();
+    // Base disc with a light-side gradient.
+    const base = context.createRadialGradient(-lx * r * 0.5, -ly * r * 0.5, r * 0.1, 0, 0, r * 1.15);
+    base.addColorStop(0, mix(type.color, '#ffffff', 0.45));
+    base.addColorStop(0.55, type.color);
+    base.addColorStop(1, mix(type.color, '#000000', 0.55));
+    context.fillStyle = base;
+    context.beginPath();
+    context.arc(0, 0, r, 0, Math.PI * 2);
+    context.fill();
+    // Clip surface detail to the disc.
+    context.save();
+    context.beginPath();
+    context.arc(0, 0, r, 0, Math.PI * 2);
+    context.clip();
+    if (planet.type === 'gas') {
+      // Storm bands.
+      for (let i = 0; i < 7; i += 1) {
+        const by = -r + (i * 2 * r) / 7 + rng() * 4;
+        context.fillStyle = rgba(rng() < 0.5 ? '#ffffff' : '#7a4a28', 0.16 + rng() * 0.14);
+        context.fillRect(-r, by, r * 2, r * 0.24 + rng() * 3);
+      }
+      // Great storm spot.
+      context.fillStyle = 'rgba(255,120,70,0.5)';
+      context.beginPath();
+      context.ellipse(r * 0.25, r * 0.3, r * 0.34, r * 0.18, 0, 0, Math.PI * 2);
+      context.fill();
+    } else if (planet.type === 'ice') {
+      // Ice caps and cracks.
+      context.fillStyle = 'rgba(255,255,255,0.75)';
+      context.beginPath();
+      context.ellipse(0, -r * 0.78, r * 0.95, r * 0.34, 0, 0, Math.PI * 2);
+      context.fill();
+      context.beginPath();
+      context.ellipse(0, r * 0.8, r * 0.9, r * 0.3, 0, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = 'rgba(140,190,220,0.5)';
+      context.lineWidth = 1;
+      for (let i = 0; i < 4; i += 1) {
+        context.beginPath();
+        context.moveTo(-r + rng() * r, -r * 0.3 + rng() * r * 0.6);
+        context.lineTo(rng() * r, -r * 0.3 + rng() * r * 0.6);
+        context.stroke();
+      }
+    } else if (planet.type === 'volcanic') {
+      // Glowing lava cracks.
+      context.strokeStyle = 'rgba(255,110,30,0.85)';
+      context.lineWidth = 1.6;
+      for (let i = 0; i < 5; i += 1) {
+        context.beginPath();
+        const sx = -r + rng() * r * 2;
+        const sy = -r + rng() * r * 2;
+        context.moveTo(sx, sy);
+        context.lineTo(sx + (rng() - 0.5) * r, sy + (rng() - 0.5) * r * 0.6);
+        context.stroke();
+      }
+      context.fillStyle = 'rgba(255,80,20,0.35)';
+      context.beginPath();
+      context.arc(r * 0.3, r * 0.25, r * 0.2, 0, Math.PI * 2);
+      context.fill();
+    } else if (planet.type === 'terran' || planet.type === 'ocean') {
+      // Continents / cloud swirls.
+      for (let i = 0; i < 5; i += 1) {
+        context.fillStyle = planet.type === 'terran' ? 'rgba(70,140,80,0.55)' : 'rgba(40,90,160,0.5)';
+        context.beginPath();
+        context.ellipse(-r * 0.6 + rng() * r * 1.2, -r * 0.6 + rng() * r * 1.2, r * (0.2 + rng() * 0.25), r * (0.12 + rng() * 0.16), rng() * 3, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.fillStyle = 'rgba(255,255,255,0.35)';
+      for (let i = 0; i < 3; i += 1) {
+        context.beginPath();
+        context.ellipse(-r * 0.5 + rng() * r, -r * 0.5 + rng() * r, r * 0.4, r * 0.08, rng() * 3, 0, Math.PI * 2);
+        context.fill();
+      }
+    } else {
+      // Craters for barren, desert, toxic worlds.
+      for (let i = 0; i < 6; i += 1) {
+        const cx = -r * 0.7 + rng() * r * 1.4;
+        const cy = -r * 0.7 + rng() * r * 1.4;
+        const cr = r * (0.08 + rng() * 0.14);
+        context.fillStyle = 'rgba(0,0,0,0.22)';
+        context.beginPath();
+        context.arc(cx, cy, cr, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = 'rgba(255,255,255,0.18)';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.arc(cx, cy, cr, Math.PI * 0.9, Math.PI * 1.7);
+        context.stroke();
+      }
+    }
+    // Terminator: the night side away from the star.
+    const term = context.createLinearGradient(-lx * r, -ly * r, lx * r, ly * r);
+    term.addColorStop(0, 'rgba(0,0,10,0)');
+    term.addColorStop(0.62, 'rgba(0,0,10,0.08)');
+    term.addColorStop(1, 'rgba(0,0,10,0.55)');
+    context.fillStyle = term;
+    context.fillRect(-r, -r, r * 2, r * 2);
+    context.restore();
+    // Rings.
+    if (planet.ring) {
+      context.save();
+      context.rotate(-0.35);
+      context.strokeStyle = 'rgba(220,200,160,0.55)';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.ellipse(0, 0, r * 1.7, r * 0.42, 0, 0, Math.PI * 2);
+      context.stroke();
+      context.strokeStyle = 'rgba(220,200,160,0.25)';
+      context.lineWidth = 5;
+      context.beginPath();
+      context.ellipse(0, 0, r * 1.9, r * 0.5, 0, 0, Math.PI * 2);
+      context.stroke();
+      context.restore();
+    }
+    // Moons.
+    if (planet.moons) {
+      const mrng = createRandom(planet.moonSeed || 3);
+      const mAngles = [mrng() * 6.28, mrng() * 6.28];
+      for (let i = 0; i < planet.moons; i += 1) {
+        const ma = mAngles[i] + time * (0.12 + i * 0.05);
+        const mx = Math.cos(ma) * r * 1.9;
+        const my = Math.sin(ma) * r * 1.9 * 0.7;
+        context.fillStyle = '#c8ccd4';
+        context.beginPath();
+        context.arc(mx, my, Math.max(2, r * 0.09), 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    context.restore();
+  }
+
+  /** The Astraea: a detailed multi-part ship sprite with engine glow and nav lights. */
+  function drawShip(x, y, angle, thrusting, scale, time) {
     const s = scale || 1;
     context.save();
     context.translate(x, y);
     context.rotate(angle);
     context.scale(s, s);
+    // Engine trail particles (visual only).
     if (thrusting) {
-      context.fillStyle = '#ffb347';
+      trail.push({ x: -20, y: 0, life: 1, hue: Math.random() < 0.5 ? '#ffb347' : '#7fd4e8' });
+      if (trail.length > 26) trail.shift();
+    }
+    for (const p of trail) {
+      p.life -= 0.06;
+      p.x -= 2.2;
+      if (p.life > 0) {
+        context.globalAlpha = Math.max(0, p.life) * 0.7;
+        context.fillStyle = p.hue;
+        context.beginPath();
+        context.arc(p.x, p.y + Math.sin(p.life * 20) * 2, 2.4 * p.life + 0.6, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    context.globalAlpha = 1;
+    // Engine flare.
+    if (thrusting) {
+      const flick = 1 + Math.sin(time * 31) * 0.18 + Math.random() * 0.12;
+      const flare = context.createLinearGradient(-14, 0, -34 * flick, 0);
+      flare.addColorStop(0, 'rgba(255,200,90,0.95)');
+      flare.addColorStop(0.5, 'rgba(255,120,40,0.6)');
+      flare.addColorStop(1, 'rgba(255,80,20,0)');
+      context.fillStyle = flare;
       context.beginPath();
-      context.moveTo(-14, -5);
-      context.lineTo(-24 - Math.random() * 6, 0);
-      context.lineTo(-14, 5);
+      context.moveTo(-14, -6);
+      context.lineTo(-34 * flick, 0);
+      context.lineTo(-14, 6);
       context.closePath();
       context.fill();
+      // Engine glow.
+      context.fillStyle = 'rgba(255,180,80,0.5)';
+      context.beginPath();
+      context.arc(-15, 0, 6, 0, Math.PI * 2);
+      context.fill();
     }
-    context.fillStyle = '#dfe8f2';
+    // Rear wings.
+    context.fillStyle = '#8fa3bd';
     context.beginPath();
-    context.moveTo(18, 0);
-    context.lineTo(-10, -10);
-    context.lineTo(-16, -4);
-    context.lineTo(-16, 4);
-    context.lineTo(-10, 10);
+    context.moveTo(-8, -8);
+    context.lineTo(-18, -16);
+    context.lineTo(-14, -6);
     context.closePath();
     context.fill();
-    context.fillStyle = PALETTE.accent;
-    context.fillRect(-14, -2, 20, 4);
-    context.fillStyle = '#7fd4e8';
     context.beginPath();
-    context.arc(4, 0, 4, 0, Math.PI * 2);
+    context.moveTo(-8, 8);
+    context.lineTo(-18, 16);
+    context.lineTo(-14, 6);
+    context.closePath();
+    context.fill();
+    // Hull with shading.
+    const hull = context.createLinearGradient(0, -10, 0, 10);
+    hull.addColorStop(0, '#f4f8ff');
+    hull.addColorStop(0.5, '#dfe8f2');
+    hull.addColorStop(1, '#9fb0c4');
+    context.fillStyle = hull;
+    context.beginPath();
+    context.moveTo(19, 0);
+    context.lineTo(8, -7);
+    context.lineTo(-10, -10);
+    context.lineTo(-17, -5);
+    context.lineTo(-17, 5);
+    context.lineTo(-10, 10);
+    context.lineTo(8, 7);
+    context.closePath();
+    context.fill();
+    // Gold spine stripe.
+    context.fillStyle = PALETTE.accent;
+    context.fillRect(-14, -1.6, 24, 3.2);
+    // Cockpit glass.
+    const glass = context.createRadialGradient(6, -2, 0.5, 6, 0, 5);
+    glass.addColorStop(0, '#d8f4ff');
+    glass.addColorStop(0.6, '#5fb8d8');
+    glass.addColorStop(1, '#1d5a78');
+    context.fillStyle = glass;
+    context.beginPath();
+    context.ellipse(6, 0, 5.5, 4, 0, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = 'rgba(255,255,255,0.7)';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.ellipse(6, 0, 5.5, 4, 0, Math.PI * 1.1, Math.PI * 1.6);
+    context.stroke();
+    // Sensor dish and antenna.
+    context.fillStyle = '#c8d4e8';
+    context.beginPath();
+    context.arc(-6, -8, 2.2, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = '#c8d4e8';
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(-12, -6);
+    context.lineTo(-16, -12);
+    context.stroke();
+    // Blinking nav lights: red port, green starboard.
+    const blink = Math.sin(time * 4) > 0;
+    context.fillStyle = blink ? '#ff5a5a' : 'rgba(255,90,90,0.25)';
+    context.beginPath();
+    context.arc(-10, -10, 1.8, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = blink ? '#5aff8a' : 'rgba(90,255,138,0.25)';
+    context.beginPath();
+    context.arc(-10, 10, 1.8, 0, Math.PI * 2);
     context.fill();
     context.restore();
   }
 
-  /** A sculpted bust portrait: face, hairstyle, and a high-collared dress uniform. */
+  /** A sculpted bust portrait: cel-shaded face, strand-built hair, three-tone eyes. */
   function drawPortrait(crew, x, y, size) {
     const s = size / 120;
     context.save();
     context.translate(x, y);
     context.scale(s, s);
     // Backdrop disc.
-    context.fillStyle = '#0d1526';
+    const bg = context.createRadialGradient(60, 48, 6, 60, 60, 58);
+    bg.addColorStop(0, mix(crew.uniform, '#ffffff', 0.16));
+    bg.addColorStop(1, '#0d1526');
+    context.fillStyle = bg;
     context.beginPath();
     context.arc(60, 60, 58, 0, Math.PI * 2);
     context.fill();
@@ -132,7 +479,67 @@ export function createRenderer(canvas) {
     context.beginPath();
     context.arc(60, 60, 56, 0, Math.PI * 2);
     context.clip();
-    // Uniform shoulders.
+    const hairLight = mix(crew.hair, '#ffffff', 0.35);
+    const hairDark = mix(crew.hair, '#000000', 0.35);
+    // Cat ears (Momo) behind the hair.
+    if (crew.id === 'momo') {
+      context.fillStyle = crew.hair;
+      context.beginPath();
+      context.moveTo(38, 30);
+      context.lineTo(32, 8);
+      context.lineTo(52, 22);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(82, 30);
+      context.lineTo(88, 8);
+      context.lineTo(68, 22);
+      context.closePath();
+      context.fill();
+      context.fillStyle = '#f2a0c8';
+      context.beginPath();
+      context.moveTo(40, 26);
+      context.lineTo(37, 13);
+      context.lineTo(48, 22);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(80, 26);
+      context.lineTo(83, 13);
+      context.lineTo(72, 22);
+      context.closePath();
+      context.fill();
+    }
+    // Elf ears (Lyra) at the sides of the face.
+    if (crew.id === 'lyra') {
+      context.fillStyle = crew.skin;
+      context.beginPath();
+      context.moveTo(41, 42);
+      context.lineTo(22, 34);
+      context.lineTo(40, 52);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(79, 42);
+      context.lineTo(98, 34);
+      context.lineTo(80, 52);
+      context.closePath();
+      context.fill();
+      context.fillStyle = 'rgba(180,120,90,0.4)';
+      context.beginPath();
+      context.moveTo(39, 43);
+      context.lineTo(28, 37);
+      context.lineTo(38, 49);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(81, 43);
+      context.lineTo(92, 37);
+      context.lineTo(82, 49);
+      context.closePath();
+      context.fill();
+    }
+    // Uniform shoulders, high collar, gold trim, insignia.
     context.fillStyle = crew.uniform;
     context.beginPath();
     context.moveTo(4, 118);
@@ -141,7 +548,25 @@ export function createRenderer(canvas) {
     context.quadraticCurveTo(100, 84, 116, 118);
     context.closePath();
     context.fill();
-    // Gold trim, collar, insignia.
+    // Shoulder shading.
+    context.fillStyle = 'rgba(0,0,0,0.18)';
+    context.beginPath();
+    context.moveTo(4, 118);
+    context.quadraticCurveTo(20, 84, 44, 80);
+    context.lineTo(44, 118);
+    context.closePath();
+    context.fill();
+    context.beginPath();
+    context.moveTo(116, 118);
+    context.quadraticCurveTo(100, 84, 76, 80);
+    context.lineTo(76, 118);
+    context.closePath();
+    context.fill();
+    // Epaulettes.
+    context.fillStyle = crew.trim;
+    context.fillRect(18, 88, 16, 3);
+    context.fillRect(86, 88, 16, 3);
+    // Collar and chest insignia.
     context.strokeStyle = crew.trim;
     context.lineWidth = 2.5;
     context.beginPath();
@@ -154,41 +579,100 @@ export function createRenderer(canvas) {
     context.arc(60, 104, 4, 0, Math.PI * 2);
     context.fill();
     context.fillStyle = crew.trim;
-    context.fillRect(20, 92, 14, 2);
-    context.fillRect(86, 92, 14, 2);
-    // Neck and face.
+    context.fillRect(20, 96, 12, 2);
+    context.fillRect(88, 96, 12, 2);
+    // Neck with jaw shadow.
     context.fillStyle = crew.skin;
     context.fillRect(53, 62, 14, 22);
+    context.fillStyle = 'rgba(120,60,40,0.28)';
+    context.fillRect(53, 62, 14, 7);
+    // Face: cel-shaded ellipse with cheek and jaw planes.
+    const face = context.createRadialGradient(54, 38, 4, 60, 46, 26);
+    face.addColorStop(0, mix(crew.skin, '#ffffff', 0.14));
+    face.addColorStop(0.7, crew.skin);
+    face.addColorStop(1, mix(crew.skin, '#8a5a3b', 0.22));
+    context.fillStyle = face;
     context.beginPath();
     context.ellipse(60, 46, 20, 24, 0, 0, Math.PI * 2);
     context.fill();
-    // Hair by character.
+    // Cheek shading planes.
+    context.fillStyle = 'rgba(150,70,50,0.10)';
+    context.beginPath();
+    context.ellipse(44, 52, 5, 9, 0.25, 0, Math.PI * 2);
+    context.fill();
+    context.beginPath();
+    context.ellipse(76, 52, 5, 9, -0.25, 0, Math.PI * 2);
+    context.fill();
+    // Blush.
+    context.fillStyle = 'rgba(240,120,140,0.20)';
+    context.beginPath();
+    context.ellipse(48, 55, 4.5, 2.6, 0, 0, Math.PI * 2);
+    context.ellipse(72, 55, 4.5, 2.6, 0, 0, Math.PI * 2);
+    context.fill();
+    // Hair by character, strand-built.
     context.fillStyle = crew.hair;
-    if (crew.id === 'aurora') {
-      // Sleek dark bob with a gold pin.
+    context.strokeStyle = hairLight;
+    context.lineWidth = 2;
+    function strand(x1, y1, cx, cy, x2, y2) {
       context.beginPath();
-      context.ellipse(60, 34, 22, 16, 0, Math.PI, 0);
+      context.moveTo(x1, y1);
+      context.quadraticCurveTo(cx, cy, x2, y2);
+      context.stroke();
+    }
+    if (crew.id === 'aurora') {
+      // Sleek dark bob with a gold pin and side strands.
+      context.beginPath();
+      context.ellipse(60, 32, 23, 16, 0, Math.PI, 0);
       context.fill();
-      context.fillRect(38, 34, 8, 26);
-      context.fillRect(74, 34, 8, 26);
+      context.fillRect(37, 32, 9, 28);
+      context.fillRect(74, 32, 9, 28);
+      context.fillStyle = hairDark;
+      context.beginPath();
+      context.ellipse(60, 26, 18, 9, 0, Math.PI, 0);
+      context.fill();
+      strand(46, 30, 42, 44, 44, 58);
+      strand(74, 30, 78, 44, 76, 58);
+      strand(56, 20, 52, 28, 54, 34);
+      // Gold pin.
       context.fillStyle = PALETTE.accent;
       context.beginPath();
-      context.arc(80, 30, 3, 0, Math.PI * 2);
+      context.arc(80, 28, 3, 0, Math.PI * 2);
       context.fill();
+      context.strokeStyle = PALETTE.accent;
+      context.lineWidth = 1.4;
+      context.beginPath();
+      context.arc(60, 24, 20, Math.PI * 1.15, Math.PI * 1.85);
+      context.stroke();
     } else if (crew.id === 'selene') {
-      // Long straight black hair, side part.
+      // Long straight black hair, side part, blue hairpin.
       context.beginPath();
       context.ellipse(60, 30, 23, 15, 0, Math.PI, 0);
       context.fill();
-      context.fillRect(36, 28, 9, 58);
-      context.fillRect(75, 28, 9, 58);
+      context.fillRect(36, 28, 9, 60);
+      context.fillRect(75, 28, 9, 60);
+      context.fillStyle = hairDark;
+      context.fillRect(36, 28, 4, 60);
+      strand(44, 32, 40, 52, 42, 74);
+      strand(76, 32, 80, 52, 78, 74);
+      strand(58, 18, 54, 26, 56, 32);
+      // Blue hairpin.
       context.fillStyle = crew.trim;
-      context.fillRect(52, 20, 16, 3);
-    } else if (crew.id === 'mira') {
-      // Dark curls in a high bun.
+      context.fillRect(50, 19, 20, 3);
       context.beginPath();
-      context.arc(60, 18, 11, 0, Math.PI * 2);
+      context.arc(70, 20, 2.6, 0, Math.PI * 2);
       context.fill();
+    } else if (crew.id === 'mira') {
+      // Dark curls in a high bun with gold beads.
+      context.beginPath();
+      context.arc(60, 16, 11, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = PALETTE.accent;
+      context.beginPath();
+      context.arc(52, 12, 2, 0, Math.PI * 2);
+      context.arc(60, 8, 2, 0, Math.PI * 2);
+      context.arc(68, 12, 2, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = crew.hair;
       context.beginPath();
       context.ellipse(60, 32, 22, 14, 0, Math.PI, 0);
       context.fill();
@@ -196,36 +680,147 @@ export function createRenderer(canvas) {
       context.arc(40, 44, 7, 0, Math.PI * 2);
       context.arc(80, 44, 7, 0, Math.PI * 2);
       context.fill();
-    } else {
-      // Silver-white long hair, centre part.
+      strand(48, 30, 44, 40, 46, 50);
+      strand(72, 30, 76, 40, 74, 50);
+      // Gold earring.
+      context.fillStyle = PALETTE.accent;
+      context.beginPath();
+      context.arc(41, 52, 1.8, 0, Math.PI * 2);
+      context.fill();
+    } else if (crew.id === 'ilya') {
+      // Silver-white long hair, centre part, violet gem circlet.
       context.beginPath();
       context.ellipse(60, 30, 23, 15, 0, Math.PI, 0);
       context.fill();
-      context.fillRect(35, 28, 10, 62);
-      context.fillRect(75, 28, 10, 62);
+      context.fillRect(35, 28, 10, 64);
+      context.fillRect(75, 28, 10, 64);
+      strand(43, 30, 39, 50, 41, 72);
+      strand(77, 30, 81, 50, 79, 72);
+      strand(55, 18, 51, 26, 53, 33);
+      strand(65, 18, 69, 26, 67, 33);
+      // Circlet with violet gem.
+      context.strokeStyle = '#d8c8f0';
+      context.lineWidth = 1.6;
+      context.beginPath();
+      context.arc(60, 30, 20, Math.PI * 1.2, Math.PI * 1.8);
+      context.stroke();
       context.fillStyle = crew.trim;
       context.beginPath();
-      context.arc(60, 22, 3, 0, Math.PI * 2);
+      context.arc(60, 20, 3.2, 0, Math.PI * 2);
+      context.fill();
+    } else if (crew.id === 'lyra') {
+      // Silver alien hair, long strands, teal circlet.
+      context.beginPath();
+      context.ellipse(60, 30, 23, 15, 0, Math.PI, 0);
+      context.fill();
+      context.fillRect(35, 28, 10, 66);
+      context.fillRect(75, 28, 10, 66);
+      strand(43, 30, 38, 52, 41, 76);
+      strand(77, 30, 82, 52, 79, 76);
+      strand(54, 18, 50, 28, 53, 36);
+      strand(66, 18, 70, 28, 67, 36);
+      // Teal circlet with a star gem.
+      context.strokeStyle = '#c8f0e8';
+      context.lineWidth = 1.6;
+      context.beginPath();
+      context.arc(60, 30, 20, Math.PI * 1.2, Math.PI * 1.8);
+      context.stroke();
+      context.fillStyle = crew.trim;
+      context.beginPath();
+      context.moveTo(60, 14);
+      context.lineTo(63, 20);
+      context.lineTo(60, 24);
+      context.lineTo(57, 20);
+      context.closePath();
+      context.fill();
+    } else {
+      // Momo: orange twintails with pink ribbons and a comms headset.
+      context.beginPath();
+      context.ellipse(60, 30, 22, 15, 0, Math.PI, 0);
+      context.fill();
+      context.beginPath();
+      context.arc(33, 52, 11, 0, Math.PI * 2);
+      context.arc(87, 52, 11, 0, Math.PI * 2);
+      context.fill();
+      context.fillRect(36, 28, 8, 34);
+      context.fillRect(76, 28, 8, 34);
+      strand(44, 32, 40, 46, 42, 60);
+      strand(76, 32, 80, 46, 78, 60);
+      // Pink ribbons.
+      context.fillStyle = crew.trim;
+      context.beginPath();
+      context.moveTo(36, 44);
+      context.lineTo(28, 40);
+      context.lineTo(28, 50);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(84, 44);
+      context.lineTo(92, 40);
+      context.lineTo(92, 50);
+      context.closePath();
+      context.fill();
+      // Headset band and mic.
+      context.strokeStyle = '#2a2f3a';
+      context.lineWidth = 2.4;
+      context.beginPath();
+      context.arc(60, 34, 21, Math.PI * 1.08, Math.PI * 1.92);
+      context.stroke();
+      context.strokeStyle = '#2a2f3a';
+      context.lineWidth = 1.6;
+      context.beginPath();
+      context.moveTo(81, 40);
+      context.quadraticCurveTo(84, 56, 74, 60);
+      context.stroke();
+      context.fillStyle = crew.trim;
+      context.beginPath();
+      context.arc(74, 60, 2.2, 0, Math.PI * 2);
       context.fill();
     }
-    // Eyes, brows, lips.
-    context.fillStyle = '#20242e';
-    context.beginPath();
-    context.ellipse(52, 46, 3.2, 4, 0, 0, Math.PI * 2);
-    context.ellipse(68, 46, 3.2, 4, 0, 0, Math.PI * 2);
-    context.fill();
-    context.fillStyle = '#ffffff';
-    context.beginPath();
-    context.arc(53, 44.5, 1.1, 0, Math.PI * 2);
-    context.arc(69, 44.5, 1.1, 0, Math.PI * 2);
-    context.fill();
+    // Eyes: three-tone gradient iris with catchlights.
+    for (const ex of [52, 68]) {
+      const iris = context.createRadialGradient(ex, 45, 0.5, ex, 46, 5);
+      iris.addColorStop(0, '#ffffff');
+      iris.addColorStop(0.35, mix(crew.color, '#ffffff', 0.35));
+      iris.addColorStop(0.75, crew.color);
+      iris.addColorStop(1, mix(crew.color, '#000000', 0.5));
+      context.fillStyle = iris;
+      context.beginPath();
+      context.ellipse(ex, 46, 4.4, 5.2, 0, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#14161c';
+      context.beginPath();
+      context.arc(ex, 46, 2.1, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#ffffff';
+      context.beginPath();
+      context.arc(ex + 1.4, 43.8, 1.2, 0, Math.PI * 2);
+      context.fill();
+      context.beginPath();
+      context.arc(ex - 1.2, 48, 0.6, 0, Math.PI * 2);
+      context.fill();
+      // Upper lash line.
+      context.strokeStyle = '#20242e';
+      context.lineWidth = 1.6;
+      context.beginPath();
+      context.moveTo(ex - 4.4, 43);
+      context.quadraticCurveTo(ex, 40.4, ex + 4.4, 43);
+      context.stroke();
+    }
+    // Brows, nose hint, lips.
     context.strokeStyle = crew.hair;
     context.lineWidth = 1.6;
     context.beginPath();
-    context.moveTo(48, 39);
+    context.moveTo(47, 39);
     context.lineTo(56, 38);
     context.moveTo(64, 38);
-    context.lineTo(72, 39);
+    context.lineTo(73, 39);
+    context.stroke();
+    context.strokeStyle = 'rgba(150,90,60,0.5)';
+    context.lineWidth = 1.2;
+    context.beginPath();
+    context.moveTo(60, 50);
+    context.lineTo(59, 55);
     context.stroke();
     context.strokeStyle = '#b25a6b';
     context.lineWidth = 1.6;
@@ -235,6 +830,23 @@ export function createRenderer(canvas) {
     context.stroke();
     context.restore();
     context.restore();
+  }
+
+  /** Mini portrait icon for the HUD ability bar, with a cooldown sweep. */
+  function drawAbilityIcon(crew, x, y, size, cooldown, ready) {
+    drawPortrait(crew, x, y, size);
+    if (cooldown > 0) {
+      context.fillStyle = 'rgba(5,8,15,0.72)';
+      context.beginPath();
+      context.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+      context.fill();
+      text(String(Math.ceil(cooldown)), x + size / 2, y + size / 2 + 6, 15, PALETTE.text, 'center', 'bold');
+    } else if (!ready) {
+      context.fillStyle = 'rgba(5,8,15,0.45)';
+      context.beginPath();
+      context.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+      context.fill();
+    }
   }
 
   function drawHud(state) {
@@ -247,36 +859,104 @@ export function createRenderer(canvas) {
     text(`BEACONS ${state.beacons}/${state.beaconsNeeded}`, 740, 26, 16, state.beacons > 0 ? PALETTE.good : PALETTE.muted, 'left', 'bold');
     if (state.message && state.messageT > 0) {
       context.globalAlpha = Math.min(1, state.messageT);
-      text(state.message, FIELD.width / 2, 528, 15, PALETTE.text, 'center');
+      text(state.message, FIELD.width / 2, 470, 15, PALETTE.text, 'center');
       context.globalAlpha = 1;
     }
   }
 
-  function drawTitle(state, best) {
-    starfield(state.time);
-    // Hero ship, large, flying up-right clear of the button and the tagline.
-    drawShip(255, 215, -0.55, true, 4.4);
-    context.fillStyle = 'rgba(127,212,232,0.15)';
-    context.beginPath();
-    context.arc(255, 215, 110, 0, Math.PI * 2);
-    context.fill();
-    text('STARLIGHT DRIFT', 480, 120, 54, PALETTE.text, 'center', 'bold');
-    text('A S T R A E A   S U R V E Y', 480, 152, 20, PALETTE.accent, 'center');
-    text('Chart the sector. Recover the three Lost Ark beacons.', 480, 330, 17, PALETTE.muted, 'center');
-    text('Fly with WASD / arrows.  F scan.  L land.  M star map.  C codex.  B dock.', 480, 356, 15, PALETTE.muted, 'center');
-    // Crew row.
-    const crewX = [300, 420, 540, 660];
+  /** Bottom-left ability bar: officer portraits, keys 1–6, cooldowns. */
+  function drawAbilities(state) {
+    const size = 34;
+    const gap = 8;
+    let x = 10;
+    const y = FIELD.height - size - 8;
     for (let i = 0; i < CREW.length; i += 1) {
-      drawPortrait(CREW[i], crewX[i] - 50, 396, 100);
-      text(CREW[i].name, crewX[i], 512, 13, PALETTE.text, 'center');
-      text(CREW[i].role, crewX[i], 530, 12, PALETTE.muted, 'center');
+      const crew = CREW[i];
+      const cd = state.abilities[crew.id] || 0;
+      drawAbilityIcon(crew, x, y, size, cd, true);
+      context.fillStyle = 'rgba(13,21,38,0.85)';
+      context.fillRect(x + size - 12, y + size - 12, 12, 12);
+      text(String(i + 1), x + size - 6, y + size - 2, 10, PALETTE.text, 'center', 'bold');
+      x += size + gap;
     }
-    button(380, 268, 200, 40, 'Begin Expedition', true, 'start');
-    if (best > 0) text(`Best score ${best}`, 480, 250, 15, PALETTE.accent, 'center');
+    text('CREW ABILITIES', 10, y - 6, 10, PALETTE.muted, 'left', 'bold');
+    // Ready ability names under the icons, first ready one highlighted.
+    const ready = CREW.find((c) => (state.abilities[c.id] || 0) <= 0);
+    if (ready) text(`${ready.name} — ${ready.ability.name} ready (press ${ready.ability.key})`, 260, FIELD.height - 16, 12, ready.trim, 'left');
+    else text('All abilities recharging…', 260, FIELD.height - 16, 12, PALETTE.muted, 'left');
+  }
+
+  /** Big discovery banner across the middle of the screen. */
+  function drawBanner(state) {
+    const fx = state.fx;
+    if (!fx.banner || fx.bannerT <= 0) return;
+    const alpha = Math.min(1, fx.bannerT / 0.6);
+    const pop = 1 + Math.max(0, fx.bannerT - 1.9) * 0.4;
+    context.save();
+    context.globalAlpha = alpha;
+    context.translate(FIELD.width / 2, 150);
+    context.scale(pop, pop);
+    context.fillStyle = 'rgba(10,14,26,0.82)';
+    context.font = `bold 22px ${FONT}`;
+    const w = Math.ceil(context.measureText(fx.banner).width) + 36;
+    context.fillRect(-w / 2, -22, w, 44);
+    context.strokeStyle = PALETTE.accent;
+    context.lineWidth = 2;
+    context.strokeRect(-w / 2 + 0.5, -21.5, w - 1, 43);
+    text(fx.banner, 0, 8, 22, PALETTE.accent, 'center', 'bold');
+    context.restore();
+  }
+
+  /** Warp flash: streaks bursting from the centre plus a white wash. */
+  function drawWarpFlash(state) {
+    const f = state.fx.warpFlash;
+    if (f <= 0) return;
+    context.save();
+    context.globalAlpha = Math.min(1, f);
+    context.strokeStyle = '#cfe8ff';
+    context.lineWidth = 2;
+    for (let i = 0; i < 24; i += 1) {
+      const a = (i / 24) * Math.PI * 2 + state.time * 0.4;
+      const r0 = 60 + (1 - f) * 260;
+      const r1 = r0 + 40 + f * 120;
+      context.globalAlpha = Math.min(1, f) * 0.7;
+      context.beginPath();
+      context.moveTo(480 + Math.cos(a) * r0, 270 + Math.sin(a) * r0);
+      context.lineTo(480 + Math.cos(a) * r1, 270 + Math.sin(a) * r1);
+      context.stroke();
+    }
+    context.globalAlpha = f * 0.35;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    context.restore();
+  }
+
+  function drawTitle(state, best) {
+    starfield(state, 'void');
+    // Hero ship, large, flying up-right.
+    drawShip(200, 210, -0.55, true, 4.4, state.time);
+    context.fillStyle = 'rgba(127,212,232,0.12)';
+    context.beginPath();
+    context.arc(200, 210, 120, 0, Math.PI * 2);
+    context.fill();
+    text('STARLIGHT DRIFT', 480, 96, 54, PALETTE.text, 'center', 'bold');
+    text('A S T R A E A   S U R V E Y', 480, 128, 20, PALETTE.accent, 'center');
+    text('Chart the sector. Recover the three Lost Ark beacons.', 480, 318, 17, PALETTE.muted, 'center');
+    text('Fly with WASD / arrows.  F scan.  L land.  X board wrecks.  1–6 crew abilities.  M map.  C codex.  B dock.', 480, 344, 14, PALETTE.muted, 'center');
+    // Six-officer crew row.
+    const crewX = [100, 252, 404, 556, 708, 860];
+    for (let i = 0; i < CREW.length; i += 1) {
+      drawPortrait(CREW[i], crewX[i] - 46, 372, 92);
+      text(CREW[i].name, crewX[i], 486, 12, PALETTE.text, 'center');
+      text(CREW[i].role, crewX[i], 503, 11, PALETTE.muted, 'center');
+    }
+    button(380, 252, 200, 40, 'Begin Expedition', true, 'start');
+    if (best > 0) text(`Best score ${best}`, 480, 238, 15, PALETTE.accent, 'center');
+    text('Six officers. Gravity slingshots. Ion storms. Derelict ships.', 480, 168, 15, PALETTE.cyan, 'center');
   }
 
   function drawStarmap(state) {
-    starfield(state.time);
+    starfield(state, state.sector.systems[state.systemIndex].theme);
     drawHud(state);
     text('STAR MAP — choose a system to warp to', 480, 68, 20, PALETTE.text, 'center', 'bold');
     text('Warp costs 8 fuel and 4 stardates. Gold diamonds hide the Lost Ark beacons.', 480, 92, 14, PALETTE.muted, 'center');
@@ -299,6 +979,12 @@ export function createRenderer(canvas) {
     for (const sys of systems) {
       const selected = state.selectedSystem === sys.index;
       const here = state.systemIndex === sys.index;
+      const sysTheme = SYSTEM_THEMES[sys.theme];
+      // Theme halo.
+      context.fillStyle = rgba(sysTheme.glow, 0.16);
+      context.beginPath();
+      context.arc(sys.map.x, sys.map.y, 26, 0, Math.PI * 2);
+      context.fill();
       context.fillStyle = sys.starColor;
       context.beginPath();
       context.arc(sys.map.x, sys.map.y, selected ? 15 : 11, 0, Math.PI * 2);
@@ -313,6 +999,12 @@ export function createRenderer(canvas) {
         context.lineTo(sys.map.x - 7, sys.map.y - 17);
         context.closePath();
         context.stroke();
+      }
+      if (sys.storms.length > 0) {
+        text('⚡', sys.map.x + 18, sys.map.y - 14, 12, '#b48fe8', 'center');
+      }
+      if (sys.derelicts.length > 0) {
+        text('✦', sys.map.x - 18, sys.map.y - 14, 12, PALETTE.muted, 'center');
       }
       if (here) {
         context.strokeStyle = PALETTE.good;
@@ -333,45 +1025,164 @@ export function createRenderer(canvas) {
       hotspots.push({ x: sys.map.x - 26, y: sys.map.y - 26, w: 52, h: 52, action: `system:${sys.index}` });
     }
     const sel = systems[state.selectedSystem];
+    const selTheme = SYSTEM_THEMES[sel.theme];
     panel(20, 440, 560, 84, 'rgba(16,24,43,0.95)');
-    text(`${sel.name} system — ${sel.planets.length} planets${sel.isHome ? ' — home of Astraea Station' : ''}${sel.isBeaconSystem ? ' — beacon signal detected' : ''}`, 36, 468, 15, PALETTE.text, 'left');
+    text(`${sel.name} system — ${sel.planets.length} planets — ${selTheme.name} sector${sel.isHome ? ' — home of Astraea Station' : ''}${sel.isBeaconSystem ? ' — beacon signal detected' : ''}`, 36, 468, 15, PALETTE.text, 'left');
     text(sel.planets.map((p) => `${p.name} (${PLANET_TYPES[p.type].name})`).join('   '), 36, 492, 13, PALETTE.muted, 'left');
-    text('Click a system to select it, then warp. Esc returns to flight.', 36, 512, 12, PALETTE.muted, 'left');
+    text(`⚡ ${sel.storms.length} ion storm${sel.storms.length === 1 ? '' : 's'}   ✦ ${sel.derelicts.length} derelict${sel.derelicts.length === 1 ? '' : 's'} — click a system, then warp. Esc returns to flight.`, 36, 512, 12, selTheme.accent, 'left');
     button(620, 452, 150, 36, state.selectedSystem === state.systemIndex ? 'Already Here' : 'Warp Here', state.selectedSystem !== state.systemIndex, 'warp');
     button(790, 452, 150, 36, 'Back to Flight', true, 'back');
   }
 
   function drawFlight(state) {
-    starfield(state.time);
     const sys = state.sector.systems[state.systemIndex];
-    // Star glow.
-    const glow = context.createRadialGradient(480, 270, 10, 480, 270, sys.starRadius + 90);
+    const theme = SYSTEM_THEMES[sys.theme] || SYSTEM_THEMES.void;
+    starfield(state, sys.theme);
+    // Star glow, layered, in the system theme.
+    const glow = context.createRadialGradient(480, 270, 10, 480, 270, sys.starRadius + 110);
     glow.addColorStop(0, sys.starColor);
+    glow.addColorStop(0.5, rgba(theme.glow, 0.35));
     glow.addColorStop(1, 'rgba(0,0,0,0)');
-    context.globalAlpha = 0.5;
+    context.globalAlpha = 0.6;
     context.fillStyle = glow;
     context.beginPath();
-    context.arc(480, 270, sys.starRadius + 90, 0, Math.PI * 2);
+    context.arc(480, 270, sys.starRadius + 110, 0, Math.PI * 2);
     context.fill();
     context.globalAlpha = 1;
-    context.fillStyle = sys.starColor;
+    // Star core with corona rays.
+    const core = context.createRadialGradient(480 - 6, 270 - 6, 2, 480, 270, sys.starRadius);
+    core.addColorStop(0, '#ffffff');
+    core.addColorStop(0.5, sys.starColor);
+    core.addColorStop(1, mix(sys.starColor, '#000000', 0.3));
+    context.fillStyle = core;
     context.beginPath();
     context.arc(480, 270, sys.starRadius, 0, Math.PI * 2);
     context.fill();
+    context.strokeStyle = rgba(sys.starColor, 0.5);
+    context.lineWidth = 1.5;
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i / 8) * Math.PI * 2 + state.time * 0.15;
+      context.beginPath();
+      context.moveTo(480 + Math.cos(a) * (sys.starRadius + 2), 270 + Math.sin(a) * (sys.starRadius + 2));
+      context.lineTo(480 + Math.cos(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4), 270 + Math.sin(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4));
+      context.stroke();
+    }
+    // Slingshot ring: dashed charge circle around the star.
+    context.save();
+    context.setLineDash([6, 8]);
+    context.strokeStyle = 'rgba(232,182,76,0.35)';
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.arc(480, 270, SLINGSHOT.outer, 0, Math.PI * 2);
+    context.stroke();
+    context.setLineDash([]);
+    const charge = state.slingshot.charge;
+    if (charge > 0.02) {
+      context.strokeStyle = PALETTE.accent;
+      context.lineWidth = 4;
+      context.beginPath();
+      context.arc(480, 270, SLINGSHOT.outer, -Math.PI / 2, -Math.PI / 2 + charge * Math.PI * 2);
+      context.stroke();
+      text(`SLINGSHOT ${Math.round(charge * 100)}%`, 480, 270 - SLINGSHOT.outer - 10, 13, PALETTE.accent, 'center', 'bold');
+    }
+    context.restore();
     text(sys.name, 480, 270 + sys.starRadius + 18, 13, PALETTE.muted, 'center');
     // Station in the home system.
     if (sys.isHome) {
       const sx = 480;
       const sy = 270 - 120;
-      context.fillStyle = '#c8d4e8';
-      context.fillRect(sx - 26, sy - 8, 52, 16);
+      // Solar wings.
+      context.fillStyle = '#3a5a8a';
+      context.fillRect(sx - 62, sy - 4, 34, 8);
+      context.fillRect(sx + 28, sy - 4, 34, 8);
+      context.strokeStyle = '#7fb3e8';
+      context.lineWidth = 1;
+      context.strokeRect(sx - 62, sy - 4, 34, 8);
+      context.strokeRect(sx + 28, sy - 4, 34, 8);
+      // Ring hull.
+      context.strokeStyle = '#c8d4e8';
+      context.lineWidth = 6;
+      context.beginPath();
+      context.arc(sx, sy, 20, 0, Math.PI * 2);
+      context.stroke();
+      context.fillStyle = '#1d2f57';
+      context.beginPath();
+      context.arc(sx, sy, 14, 0, Math.PI * 2);
+      context.fill();
       context.fillStyle = PALETTE.accent;
-      context.fillRect(sx - 8, sy - 16, 16, 8);
-      context.fillStyle = '#7fd4e8';
-      context.fillRect(sx - 26, sy + 12, 52, 3);
-      text('ASTRAEA STATION', sx, sy - 24, 11, PALETTE.text, 'center', 'bold');
+      context.beginPath();
+      context.arc(sx, sy, 5, 0, Math.PI * 2);
+      context.fill();
+      // Blinking dock light.
+      context.fillStyle = Math.sin(state.time * 3) > 0 ? '#7fd48a' : 'rgba(127,212,138,0.25)';
+      context.beginPath();
+      context.arc(sx + 20, sy - 14, 2.5, 0, Math.PI * 2);
+      context.fill();
+      text('ASTRAEA STATION', sx, sy - 34, 11, PALETTE.text, 'center', 'bold');
       if (state.stationDistance() <= 90) {
-        text('Press B to dock', sx, sy + 32, 13, PALETTE.accent, 'center', 'bold');
+        text('Press B to dock', sx, sy + 40, 13, PALETTE.accent, 'center', 'bold');
+      }
+    }
+    // Ion storms.
+    for (const storm of sys.storms) {
+      const sp = stormPosition(sys, storm, state.time);
+      const swirl = context.createRadialGradient(sp.x, sp.y, 4, sp.x, sp.y, storm.radius);
+      swirl.addColorStop(0, 'rgba(180,143,232,0.10)');
+      swirl.addColorStop(0.7, 'rgba(140,90,220,0.30)');
+      swirl.addColorStop(1, 'rgba(140,90,220,0)');
+      context.fillStyle = swirl;
+      context.beginPath();
+      context.arc(sp.x, sp.y, storm.radius, 0, Math.PI * 2);
+      context.fill();
+      // Swirl arcs.
+      context.strokeStyle = 'rgba(200,170,255,0.55)';
+      context.lineWidth = 2;
+      for (let i = 0; i < 3; i += 1) {
+        const a0 = state.time * (0.6 + i * 0.2) + (i * Math.PI * 2) / 3;
+        context.beginPath();
+        context.arc(sp.x, sp.y, storm.radius * (0.4 + i * 0.25), a0, a0 + 1.9);
+        context.stroke();
+      }
+      // Calm core with the cache glow.
+      if (!storm.coreTaken) {
+        const cg = context.createRadialGradient(sp.x, sp.y, 1, sp.x, sp.y, STORM.coreRadius + 10);
+        cg.addColorStop(0, 'rgba(232,182,76,0.8)');
+        cg.addColorStop(1, 'rgba(232,182,76,0)');
+        context.fillStyle = cg;
+        context.beginPath();
+        context.arc(sp.x, sp.y, STORM.coreRadius + 10, 0, Math.PI * 2);
+        context.fill();
+        text('◆ CACHE', sp.x, Math.max(84, sp.y - STORM.coreRadius - 6), 10, PALETTE.accent, 'center', 'bold');
+      }
+      text('ION STORM', sp.x, Math.min(528, sp.y + storm.radius + 14), 11, '#b48fe8', 'center', 'bold');
+    }
+    // Derelict ships.
+    for (const derelict of sys.derelicts) {
+      if (derelict.boarded) continue;
+      const dp = derelictPosition(sys, derelict, state.time);
+      context.save();
+      context.translate(dp.x, dp.y);
+      context.rotate(Math.sin(state.time * 0.1) * 0.2 - 0.4);
+      context.fillStyle = '#4a4a55';
+      context.beginPath();
+      context.moveTo(16, 0);
+      context.lineTo(-8, -7);
+      context.lineTo(-14, -3);
+      context.lineTo(-14, 3);
+      context.lineTo(-8, 7);
+      context.closePath();
+      context.fill();
+      context.fillStyle = '#2e2e38';
+      context.fillRect(-14, -8, 6, 4);
+      context.fillStyle = Math.sin(state.time * 2) > 0 ? '#ff5a5a' : 'rgba(255,90,90,0.2)';
+      context.beginPath();
+      context.arc(4, 0, 2, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+      text('DERELICT', dp.x, Math.max(84, dp.y - 22), 11, PALETTE.muted, 'center', 'bold');
+      const d = Math.hypot(state.ship.x - dp.x, state.ship.y - dp.y);
+      if (d <= DERELICT.dockRange + 30) {
+        text('Press X to board', dp.x, Math.min(528, dp.y + 24), 12, PALETTE.accent, 'center', 'bold');
       }
     }
     // Planets on their orbits.
@@ -381,29 +1192,54 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.ellipse(480, 270, planet.orbit, planet.orbit * 0.82, 0, 0, Math.PI * 2);
       context.stroke();
-      const type = PLANET_TYPES[planet.type];
-      context.fillStyle = type.color;
-      context.beginPath();
-      context.arc(pos.x, pos.y, planet.radius, 0, Math.PI * 2);
-      context.fill();
-      context.fillStyle = 'rgba(0,0,0,0.25)';
-      context.beginPath();
-      context.arc(pos.x - planet.radius * 0.3, pos.y - planet.radius * 0.3, planet.radius * 0.55, 0, Math.PI * 2);
-      context.fill();
+      const lightAngle = Math.atan2(270 - pos.y, 480 - pos.x);
+      drawPlanetAt(pos.x, pos.y, planet.radius, planet, state.time, lightAngle);
       const scanned = state.scanned.includes(planet.id);
-      text(planet.name, pos.x, pos.y - planet.radius - 8, 12, scanned ? PALETTE.good : PALETTE.text, 'center');
-      if (planet.beacon && scanned) text('◆ LOST ARK BEACON ◆', pos.x, pos.y + planet.radius + 16, 11, PALETTE.accent, 'center', 'bold');
-      else if (planet.anomaly && scanned) text(`Anomaly: ${planet.anomaly}`, pos.x, pos.y + planet.radius + 16, 11, PALETTE.muted, 'center');
-      else if (!scanned) text('Unscanned', pos.x, pos.y + planet.radius + 16, 11, PALETTE.muted, 'center');
+      text(planet.name, pos.x, Math.max(84, pos.y - planet.radius - 8), 12, scanned ? PALETTE.good : PALETTE.text, 'center');
+      if (planet.beacon && scanned) text('◆ LOST ARK BEACON ◆', pos.x, Math.min(528, pos.y + planet.radius + 16), 11, PALETTE.accent, 'center', 'bold');
+      else if (planet.anomaly && scanned) text(`Anomaly: ${planet.anomaly}`, pos.x, Math.min(528, pos.y + planet.radius + 16), 11, PALETTE.muted, 'center');
+      else if (!scanned) text('Unscanned', pos.x, Math.min(528, pos.y + planet.radius + 16), 11, PALETTE.muted, 'center');
+    }
+    // Scan pulse rings.
+    if (state.fx.scanPulse) {
+      const p = state.fx.scanPulse;
+      const pr = p.r + p.t * 240;
+      context.globalAlpha = Math.max(0, 0.8 - p.t * 0.7);
+      context.strokeStyle = PALETTE.cyan;
+      context.lineWidth = 2.5;
+      context.beginPath();
+      context.arc(p.x, p.y, pr, 0, Math.PI * 2);
+      context.stroke();
+      context.globalAlpha = Math.max(0, 0.5 - p.t * 0.45);
+      context.beginPath();
+      context.arc(p.x, p.y, pr * 0.7, 0, Math.PI * 2);
+      context.stroke();
+      context.globalAlpha = 1;
     }
     const ship = state.ship;
-    drawShip(ship.x, ship.y, ship.angle, ship.thrusting, 1);
+    drawShip(ship.x, ship.y, ship.angle, ship.thrusting, 1, state.time);
     drawHud(state);
-    text(`${sys.name} system — F scan · L land · M star map · C codex${sys.isHome ? ' · B dock near station' : ''}`, 480, 62, 14, PALETTE.muted, 'center');
+    drawAbilities(state);
+    drawBanner(state);
+    drawWarpFlash(state);
+    // Portrait cut-in at event moments (assist, storm cache): bottom right, fading.
+    if (state.fx.cutIn && state.fx.cutInT > 0 && state.screen === SCREEN_FLIGHT) {
+      const a = Math.min(1, state.fx.cutInT / 0.5);
+      context.globalAlpha = a;
+      const cutCrew = crewById(state.fx.cutIn);
+      drawPortrait(cutCrew, 838, 396, 120);
+      context.fillStyle = 'rgba(10,14,26,0.85)';
+      context.fillRect(838, 516, 120, 18);
+      text(cutCrew.name, 898, 530, 11, cutCrew.trim, 'center');
+      context.globalAlpha = 1;
+    }
+    text(`${sys.name} system — ${theme.name} sector — F scan · L land · X board · 1–6 abilities · M map · C codex${sys.isHome ? ' · B dock near station' : ''}`, 480, 62, 14, PALETTE.muted, 'center');
+    if (state.accordT > 0) text(`STARLIGHT ACCORD — storms calm ${Math.ceil(state.accordT)}s`, 480, 84, 13, '#8fe8d8', 'center', 'bold');
+    if (state.decipherArmed) text('DECIPHER ARMED — next anomaly scan pays double', 480, 84, 13, '#a98fe8', 'center', 'bold');
   }
 
   function drawStation(state) {
-    starfield(state.time);
+    starfield(state, 'void');
     drawHud(state);
     text('ASTRAEA STATION', 480, 70, 26, PALETTE.text, 'center', 'bold');
     text('Home port of the Survey Corps — refuel, repair, sell data, buy upgrades.', 480, 96, 14, PALETTE.muted, 'center');
@@ -412,6 +1248,9 @@ export function createRenderer(canvas) {
     text('"Quartermaster says the coffee is', 135, 330, 13, PALETTE.muted, 'center');
     text('still terrible. The ship, however,', 135, 348, 13, PALETTE.muted, 'center');
     text('is yours to make ready."', 135, 366, 13, PALETTE.muted, 'center');
+    // Rotating officer line at the bottom: the crew talks while you shop.
+    const talker = CREW[Math.floor(state.time / 6) % CREW.length];
+    text(`${talker.name}: "${talker.quote}"`, 480, 516, 13, talker.trim, 'center');
     // Sell / refuel / repair row.
     button(240, 130, 200, 36, `Sell Data (${state.data} → ${state.data * ECONOMY.dataPrice} cr)`, state.data > 0, 'sell');
     button(240, 176, 200, 36, state.fuel >= state.maxFuel ? 'Refuel (tanks full)' : `Refuel (${Math.ceil((state.maxFuel - state.fuel) * ECONOMY.refuelPricePerUnit)} cr)`, state.fuel < state.maxFuel && state.credits > 0, 'refuel');
@@ -431,12 +1270,12 @@ export function createRenderer(canvas) {
       if (level < def.max) button(800, y + 10, 104, 34, `Buy ${cost} cr`, state.credits >= cost, `buy:${id}`);
       else text('MAX', 852, y + 32, 14, PALETTE.good, 'center', 'bold');
     });
-    text('Upgrades are bought with credits earned from survey data', 480, 440, 13, PALETTE.muted, 'left');
-    text('and resource harvests. Warp onward when ready — the beacons wait.', 480, 462, 13, PALETTE.muted, 'left');
+    text('Upgrades are bought with credits earned from survey data', 480, 428, 13, PALETTE.muted, 'left');
+    text('and resource harvests. Warp onward when ready — the beacons wait.', 480, 448, 13, PALETTE.muted, 'left');
   }
 
   function drawCodex(state) {
-    starfield(state.time);
+    starfield(state, 'void');
     drawHud(state);
     text('DISCOVERY CODEX', 480, 70, 26, PALETTE.text, 'center', 'bold');
     text(`${state.codex.length} entries logged — every world, anomaly and note the Corps has recorded.`, 480, 96, 14, PALETTE.muted, 'center');
@@ -448,7 +1287,7 @@ export function createRenderer(canvas) {
       const row = i % perCol;
       const x = 40 + col * 470;
       const y = 120 + row * 32;
-      const color = e.kind === 'beacon' ? PALETTE.accent : e.kind === 'anomaly' ? PALETTE.data : e.kind === 'planet' ? PALETTE.good : PALETTE.muted;
+      const color = e.kind === 'beacon' ? PALETTE.accent : e.kind === 'anomaly' ? PALETTE.data : e.kind === 'planet' ? PALETTE.good : e.kind === 'derelict' ? '#b48fe8' : PALETTE.muted;
       text(`[${e.kind.toUpperCase()}]`, x, y, 12, color, 'left', 'bold');
       text(e.name, x + 82, y, 13, PALETTE.text, 'left', 'bold');
       text(e.detail, x + 82, y + 14, 11, PALETTE.muted, 'left');
@@ -458,7 +1297,7 @@ export function createRenderer(canvas) {
   }
 
   function drawEvent(state) {
-    starfield(state.time);
+    starfield(state, 'void');
     const ev = state.event;
     drawHud(state);
     panel(40, 90, 880, 360);
@@ -466,11 +1305,56 @@ export function createRenderer(canvas) {
     drawPortrait(crew, 70, 120, 150);
     text(crew.name, 145, 300, 14, PALETTE.text, 'center');
     text(crew.role, 145, 318, 12, crew.trim, 'center');
+    // Landing cut-in: the planet art, large, at the top right of the panel.
+    // (Hidden while the portrait cut-in is up; it takes over once that fades.)
+    if (ev.planetType && PLANET_TYPES[ev.planetType] && !(state.fx.cutIn && state.fx.cutInT > 0)) {
+      const sys = state.sector.systems[state.systemIndex];
+      const planet = sys.planets.find((p) => p.id === ev.planetId);
+      if (planet) {
+        drawPlanetAt(838, 158, 52, planet, state.time, Math.atan2(270 - 158, 480 - 838));
+        text(planet.name, 838, 224, 12, PALETTE.text, 'center');
+      }
+    } else if (ev.planetType === 'derelict' && !(state.fx.cutIn && state.fx.cutInT > 0)) {
+      context.fillStyle = '#4a4a55';
+      context.beginPath();
+      context.moveTo(886, 158);
+      context.lineTo(806, 138);
+      context.lineTo(790, 150);
+      context.lineTo(790, 166);
+      context.lineTo(806, 178);
+      context.closePath();
+      context.fill();
+      context.fillStyle = Math.sin(state.time * 2) > 0 ? '#ff5a5a' : 'rgba(255,90,90,0.2)';
+      context.beginPath();
+      context.arc(852, 158, 4, 0, Math.PI * 2);
+      context.fill();
+      text('DERELICT', 838, 224, 12, PALETTE.muted, 'center');
+    }
     text(ev.title, 250, 140, 26, PALETTE.accent, 'left', 'bold');
+    // Speaker's line, wrapped so it never runs under the cut-in portrait.
+    let textY = 178;
+    if (ev.quote) {
+      const qwords = ev.quote.split(' ');
+      let qline = '';
+      let qy = 166;
+      const qlines = [];
+      for (const w of qwords) {
+        if ((qline + ' ' + w).trim().length > 58) {
+          qlines.push(qline.trim());
+          qline = w;
+        } else qline += ' ' + w;
+      }
+      if (qline.trim()) qlines.push(qline.trim());
+      for (const l of qlines.slice(0, 2)) {
+        text(`"${l}${l === qlines[qlines.length - 1] ? '"' : ''}`, 250, qy, 13, crew.trim, 'left');
+        qy += 18;
+      }
+      textY = qy + 14;
+    }
     // Wrap the event text.
     const words = ev.text.split(' ');
     let line = '';
-    let y = 178;
+    let y = textY;
     const lines = [];
     for (const w of words) {
       if ((line + ' ' + w).trim().length > 62) {
@@ -506,19 +1390,30 @@ export function createRenderer(canvas) {
         button(250, oy, 640, 36, `${i + 1}. ${opt.label} — ${opt.detail}`, true, `option:${i}`);
       });
     }
+    // Letterbox + portrait cut-in while the moment is fresh.
+    if (state.fx.cutIn && state.fx.cutInT > 0) {
+      const a = Math.min(1, state.fx.cutInT / 0.5);
+      context.globalAlpha = a;
+      context.fillStyle = '#000000';
+      context.fillRect(0, 0, FIELD.width, 34);
+      context.fillRect(0, FIELD.height - 34, FIELD.width, 34);
+      const cutCrew = crewById(state.fx.cutIn);
+      drawPortrait(cutCrew, 748, 96, 150);
+      context.globalAlpha = 1;
+    }
   }
 
   function drawResults(state) {
-    starfield(state.time);
+    starfield(state, 'void');
     const res = state.result;
     const score = res.score;
     const win = res.win;
-    panel(180, 40, 600, 460);
-    text(win ? 'EXPEDITION COMPLETE' : 'EXPEDITION FAILED', 480, 96, 30, win ? PALETTE.good : PALETTE.bad, 'center', 'bold');
+    panel(180, 40, 600, 470);
+    text(win ? 'EXPEDITION COMPLETE' : 'EXPEDITION FAILED', 480, 92, 30, win ? PALETTE.good : PALETTE.bad, 'center', 'bold');
     // Wrap the reason line so it stays inside the panel.
     const rwords = res.reason.split(' ');
     let rline = '';
-    let ry = 128;
+    let ry = 122;
     const rlines = [];
     for (const w of rwords) {
       if ((rline + ' ' + w).trim().length > 66) {
@@ -537,25 +1432,33 @@ export function createRenderer(canvas) {
       ['Survey data held', `${score.data} × 2`, score.dataPoints],
       ['Credits', `${score.credits}`, score.credits],
     ];
+    if (score.assistPoints > 0) rows.push(['Gravity assists', `${state.stats.assists} × 10`, score.assistPoints]);
+    if (score.cachePoints > 0) rows.push(['Storm caches', `${state.stats.caches} × 15`, score.cachePoints]);
+    if (score.derelictPoints > 0) rows.push(['Derelicts boarded', `${state.stats.derelicts} × 20`, score.derelictPoints]);
     if (win) rows.push(['Expedition bonus', '', score.winBonus]);
-    let y = 196;
+    // Bottom-anchor the rows so the footer block never moves.
+    let y = 168 + (8 - rows.length) * 11;
     for (const [label, detail, pts] of rows) {
-      text(label, 240, y, 16, PALETTE.text, 'left');
-      text(detail, 560, y, 16, PALETTE.muted, 'center');
-      text(String(pts), 700, y, 16, PALETTE.text, 'right');
-      y += 30;
+      text(label, 240, y, 15, PALETTE.text, 'left');
+      text(detail, 560, y, 15, PALETTE.muted, 'center');
+      text(String(pts), 700, y, 15, PALETTE.text, 'right');
+      y += 22;
     }
     context.strokeStyle = PALETTE.panelEdge;
     context.beginPath();
-    context.moveTo(240, y);
-    context.lineTo(720, y);
+    context.moveTo(240, 352);
+    context.lineTo(720, 352);
     context.stroke();
-    y += 34;
-    text('FINAL SCORE', 240, y, 18, PALETTE.accent, 'left', 'bold');
-    text(String(score.total), 700, y, 24, PALETTE.text, 'right', 'bold');
-    text('Scans: ' + state.stats.scans + '   Landings: ' + state.stats.landings + '   Warps: ' + state.stats.warps + '   Stardate: ' + state.stardate + '/' + state.stardateMax, 480, y + 34, 13, PALETTE.muted, 'center');
-    button(280, 448, 180, 36, 'New Expedition', true, 'new');
-    button(500, 448, 180, 36, 'Title Screen', true, 'title');
+    text('FINAL SCORE', 240, 378, 18, PALETTE.accent, 'left', 'bold');
+    text(String(score.total), 700, 378, 24, PALETTE.text, 'right', 'bold');
+    text('Scans: ' + state.stats.scans + '   Landings: ' + state.stats.landings + '   Warps: ' + state.stats.warps + '   Assists: ' + state.stats.assists + '   Stardate: ' + state.stardate + '/' + state.stardateMax, 480, 404, 13, PALETTE.muted, 'center');
+    // The six officers, saluting the result.
+    const crewX = [270, 348, 426, 504, 582, 660];
+    for (let i = 0; i < CREW.length; i += 1) {
+      drawPortrait(CREW[i], crewX[i] - 20, 416, 40);
+    }
+    button(280, 464, 180, 36, 'New Expedition', true, 'new');
+    button(500, 464, 180, 36, 'Title Screen', true, 'title');
   }
 
   function draw(state, screen, best) {
@@ -563,7 +1466,11 @@ export function createRenderer(canvas) {
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    // Screen shake on hull impacts and storm hits.
+    const shake = state.fx ? state.fx.shake || 0 : 0;
+    const ox = shake > 0 ? Math.sin(state.time * 61) * shake * 9 : 0;
+    const oy = shake > 0 ? Math.cos(state.time * 53) * shake * 9 : 0;
+    context.setTransform(view.scale, 0, 0, view.scale, view.x + ox * view.scale, view.y + oy * view.scale);
     context.textBaseline = 'alphabetic';
     if (screen === SCREEN_TITLE) drawTitle(state, best);
     else if (screen === SCREEN_STARMAP) drawStarmap(state);

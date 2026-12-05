@@ -10,6 +10,7 @@ export const ACTION_MAP = 16;
 export const ACTION_CODEX = 32;
 export const ACTION_DOCK = 64;
 export const ACTION_BACK = 128;
+export const ACTION_BOARD = 256;
 
 const UP = new Set(['ArrowUp', 'KeyW']);
 const DOWN = new Set(['ArrowDown', 'KeyS']);
@@ -22,6 +23,7 @@ const LAND = new Set(['KeyL']);
 const MAP = new Set(['KeyM']);
 const CODEX = new Set(['KeyC']);
 const DOCK = new Set(['KeyB']);
+const BOARD = new Set(['KeyX']);
 const DIGITS = new Set(['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6']);
 
 export function createInput(target, toLogical) {
@@ -52,6 +54,8 @@ export function createInput(target, toLogical) {
       if (!event.repeat) actions |= ACTION_CODEX;
     } else if (DOCK.has(event.code)) {
       if (!event.repeat) actions |= ACTION_DOCK;
+    } else if (BOARD.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_BOARD;
     } else if (DIGITS.has(event.code)) {
       if (!event.repeat) digit = Number(event.code.slice(5));
     } else return;

@@ -7,7 +7,7 @@
 import { BEST_KEY, STEP } from './config.js';
 import { createGame, EVENT_BEACON, EVENT_HIT, EVENT_OVER, EVENT_SCAN, SCREEN_CODEX, SCREEN_EVENT, SCREEN_FLIGHT, SCREEN_RESULTS, SCREEN_STARMAP, SCREEN_STATION, SCREEN_TITLE } from './world.js';
 import {
-  ACTION_BACK, ACTION_CODEX, ACTION_CONFIRM, ACTION_DOCK, ACTION_LAND, ACTION_MAP, ACTION_SCAN, createInput,
+  ACTION_BACK, ACTION_BOARD, ACTION_CODEX, ACTION_CONFIRM, ACTION_DOCK, ACTION_LAND, ACTION_MAP, ACTION_SCAN, createInput,
 } from './input.js';
 import { createAudio } from './audio.js';
 import { createRenderer } from './render.js';
@@ -161,6 +161,18 @@ function runGame() {
       game.closeEvent();
       return;
     }
+    if (action === 'board') {
+      const res = game.boardDerelict();
+      if (res.ok) audio.land();
+      announce(res.message);
+      return;
+    }
+    if (action.startsWith('ability:')) {
+      const res = game.useAbility(action.slice(8));
+      if (res.ok) audio.scan();
+      announce(res.message);
+      return;
+    }
     if (action.startsWith('option:')) {
       const res = game.chooseEventOption(Number(action.slice(7)));
       if (res.ok) audio.click();
@@ -227,6 +239,16 @@ function runGame() {
         const res = game.dock();
         if (res.ok) audio.click();
         announce(res.message);
+      } else if (actions & ACTION_BOARD) {
+        const res = game.boardDerelict();
+        if (res.ok) audio.land();
+        announce(res.message);
+      }
+      if (digit >= 1 && digit <= 6) {
+        const crew = ['aurora', 'selene', 'mira', 'ilya', 'lyra', 'momo'][digit - 1];
+        const res = game.useAbility(crew);
+        if (res.ok) audio.scan();
+        announce(res.message);
       }
     }
     if (state.screen === SCREEN_STARMAP && digit >= 1 && digit <= 9) {
@@ -242,6 +264,7 @@ function runGame() {
       endCheck(events);
     } else {
       audio.engine(false);
+      game.tickFx(STEP);
       if (state.messageT > 0) state.messageT = Math.max(0, state.messageT - STEP);
     }
     // The starfield drifts even on menus.

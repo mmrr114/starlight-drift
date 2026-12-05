@@ -3,10 +3,10 @@
 // fixed step and returns what happened as bit flags, so the caller can react without the
 // world knowing about screens or sound.
 import {
-  BEACONS_NEEDED, ECONOMY, PLANET_TYPES, SHIP, STARDATE_MAX, UPGRADES,
+  BEACONS_NEEDED, CREW, DERELICT, ECONOMY, PLANET_TYPES, SHIP, SLINGSHOT, STARDATE_MAX, STORM, UPGRADES,
 } from './config.js';
 import { createRandom, int, pick } from './random.js';
-import { generateSector, planetPosition } from './sector.js';
+import { derelictPosition, generateSector, planetPosition, stormPosition } from './sector.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_STARMAP = 'starmap';
@@ -23,7 +23,67 @@ export const EVENT_OVER = 8;
 export const EVENT_BEACON = 16;
 export const EVENT_WARP = 32;
 
-const CREW_IDS = ['aurora', 'selene', 'mira', 'ilya'];
+const CREW_IDS = CREW.map((c) => c.id);
+
+/** Boarding event for a derelict ship: salvage, hazard, or a survivor with lore. */
+function buildDerelictEvent(game, derelict) {
+  const rng = game.rng;
+  const speaker = 'lyra';
+  const survivor = pick(rng, [
+    'a cryo-pod survivor from the lost freighter Meridian Dawn',
+    'a lone cartographer who has drifted for eleven years',
+    'an engineer who kept the wreck alive on spit and prayer',
+  ]);
+  return {
+    planetId: null,
+    planetName: 'Derelict Ship',
+    planetType: 'derelict',
+    speaker,
+    result: null,
+    title: 'Derelict Ship',
+    text: `The wreck drifts dead ahead, hull scorched, running lights dark. Ambassador Veylara studies the transponder. "Pre-Corps registry. Someone is — was — aboard. We should look."`,
+    options: [
+      {
+        label: 'Salvage the wreck',
+        detail: `Strip what is useful. +${DERELICT.salvageCredits} credits, +${DERELICT.salvageData} data.`,
+        apply() {
+          derelict.boarded = true;
+          game.state.credits += DERELICT.salvageCredits;
+          game.state.data += DERELICT.salvageData;
+          game.state.stats.derelicts += 1;
+          game.addCodex('derelict', 'Salvaged Wreck', 'Stripped a pre-Corps freighter for parts and records.');
+          game.setBanner('DERELICT SALVAGED');
+          return `The crew strips the wreck clean: +${DERELICT.salvageCredits} credits, +${DERELICT.salvageData} survey data.`;
+        },
+      },
+      {
+        label: 'Board and search for survivors',
+        detail: 'Risky. Someone may still be alive in there.',
+        apply() {
+          derelict.boarded = true;
+          game.state.stats.derelicts += 1;
+          if (rng() < 0.6) {
+            game.state.data += 10;
+            game.addCodex('derelict', 'Rescued Survivor', `Recovered ${survivor}; their charts fill a gap in the sector map.`);
+            game.setBanner('SURVIVOR RESCUED');
+            return `Inside the dark hull: ${survivor}. Their charts are worth +10 survey data — and a story the Corps will retell.`;
+          }
+          game.state.hull = Math.max(0, game.state.hull - 12);
+          game.addCodex('derelict', 'Wreck Hazard', 'A boarding search ended in a reactor leak. The crew got out in time.');
+          game.setBanner('BOARDING HAZARD');
+          return 'A reactor leak floods the boarding party with radiation. They retreat, shaken: -12 hull.';
+        },
+      },
+      {
+        label: 'Leave it drifting',
+        detail: 'No cost, no gain.',
+        apply() {
+          return 'The wreck keeps its silence as the Astraea pulls away. Some ghosts are best left alone.';
+        },
+      },
+    ],
+  };
+}
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -38,11 +98,14 @@ function buildEvent(game, planet) {
   const rng = game.rng;
   const type = PLANET_TYPES[planet.type];
   const speaker = pick(rng, CREW_IDS);
+  const speakerCrew = CREW.find((c) => c.id === speaker);
+  const quote = speakerCrew && speakerCrew.lines ? pick(rng, speakerCrew.lines) : '';
   const base = {
     planetId: planet.id,
     planetName: planet.name,
     planetType: planet.type,
     speaker,
+    quote,
     result: null,
   };
   if (planet.beacon && !game.state.beaconsRecovered.includes(planet.id)) {
@@ -60,6 +123,7 @@ function buildEvent(game, planet) {
             game.state.fuel = Math.max(0, game.state.fuel - 5);
             game.state.data += 60;
             game.addCodex('beacon', 'Lost Ark Beacon', `Recovered from ${planet.name}. ${game.state.beacons} of ${BEACONS_NEEDED} secured.`);
+            game.setBanner('LOST ARK BEACON SECURED');
             return `Beacon secured. ${game.state.beacons} of ${BEACONS_NEEDED} Lost Arks recovered. The Astraea hums with new purpose.`;
           },
         },
@@ -198,13 +262,39 @@ export function createGame(seed) {
     event: null,
     result: null,
     invulnerable: 0,
-    stats: { scans: 0, landings: 0, warps: 0, soldData: 0, earned: 0 },
+    stats: { scans: 0, landings: 0, warps: 0, soldData: 0, earned: 0, assists: 0, caches: 0, derelicts: 0, abilitiesUsed: 0 },
     selectedSystem: 0,
     message: '',
     messageT: 0,
+    // Crew abilities: seconds left on each officer's cooldown (0 = ready).
+    abilities: { aurora: 0, selene: 0, mira: 0, ilya: 0, lyra: 0, momo: 0 },
+    decipherArmed: false, // Dr. Sorren's Decipher: next anomaly scan pays double data.
+    accordT: 0, // Ambassador Veylara's Starlight Accord: storms harmless while > 0.
+    slingshot: { charge: 0, cooldown: 0, burstT: 0 },
+    // Visual-effect state the renderer reads (banner, shake, flash, pulses, cut-ins).
+    fx: { banner: '', bannerT: 0, shake: 0, warpFlash: 0, scanPulse: null, cutIn: null, cutInT: 0 },
   };
 
   const game = { state, rng };
+
+  /** Show a big discovery banner for `seconds` (renderer draws and fades it). */
+  game.setBanner = function setBanner(text, seconds) {
+    state.fx.banner = text;
+    state.fx.bannerT = seconds || 2.2;
+  };
+
+  /** Decay short-lived visual effects by `dt` seconds. */
+  game.tickFx = function tickFx(dt) {
+    const fx = state.fx;
+    if (fx.bannerT > 0) fx.bannerT = Math.max(0, fx.bannerT - dt);
+    if (fx.shake > 0) fx.shake = Math.max(0, fx.shake - dt);
+    if (fx.warpFlash > 0) fx.warpFlash = Math.max(0, fx.warpFlash - dt);
+    if (fx.cutInT > 0) fx.cutInT = Math.max(0, fx.cutInT - dt);
+    if (fx.scanPulse) {
+      fx.scanPulse.t += dt;
+      if (fx.scanPulse.t > 1.2) fx.scanPulse = null;
+    }
+  };
 
   game.addCodex = function addCodex(kind, name, detail) {
     if (!state.codex.some((e) => e.kind === kind && e.name === name)) {
@@ -238,6 +328,9 @@ export function createGame(seed) {
   game.computeScore = function computeScore() {
     const discoveries = state.codex.length;
     const winBonus = state.result && state.result.win ? 1000 : 0;
+    const assistPoints = state.stats.assists * 10;
+    const cachePoints = state.stats.caches * 15;
+    const derelictPoints = state.stats.derelicts * 20;
     return {
       discoveries,
       discoveryPoints: discoveries * 25,
@@ -246,8 +339,11 @@ export function createGame(seed) {
       data: state.data,
       dataPoints: state.data * 2,
       credits: state.credits,
+      assistPoints,
+      cachePoints,
+      derelictPoints,
       winBonus,
-      total: discoveries * 25 + state.beacons * 500 + state.data * 2 + state.credits + winBonus,
+      total: discoveries * 25 + state.beacons * 500 + state.data * 2 + state.credits + assistPoints + cachePoints + derelictPoints + winBonus,
     };
   };
 
@@ -290,17 +386,21 @@ export function createGame(seed) {
     game.say('New expedition. The sector awaits, Captain.');
   };
 
-  game.warpTo = function warpTo(index) {
+  game.warpTo = function warpTo(index, free) {
     if (state.result) return { ok: false, message: 'Expedition over.' };
     if (index === state.systemIndex) return { ok: false, message: 'Already in this system.' };
-    if (state.fuel < ECONOMY.warpFuel) return { ok: false, message: 'Not enough fuel to warp.' };
-    if (state.stardate + ECONOMY.warpStardates > state.stardateMax) {
+    if (!free && state.fuel < ECONOMY.warpFuel) return { ok: false, message: 'Not enough fuel to warp.' };
+    if (!free && state.stardate + ECONOMY.warpStardates > state.stardateMax) {
       return { ok: false, message: 'Not enough expedition time left for a warp.' };
     }
-    state.fuel -= ECONOMY.warpFuel;
-    state.stardate += ECONOMY.warpStardates;
+    if (!free) {
+      state.fuel -= ECONOMY.warpFuel;
+      state.stardate += ECONOMY.warpStardates;
+    }
     state.systemIndex = index;
     state.ship = { x: 480, y: 90, vx: 0, vy: 0, angle: -Math.PI / 2, thrusting: false };
+    state.slingshot = { charge: 0, cooldown: 0, burstT: 0 };
+    state.fx.warpFlash = 0.9;
     state.stats.warps += 1;
     state.screen = SCREEN_FLIGHT;
     const sys = game.currentSystem();
@@ -343,12 +443,19 @@ export function createGame(seed) {
       return { ok: false, message: `${planet.name} is already fully scanned.` };
     }
     state.scanned.push(planet.id);
-    state.data += planet.data;
+    let gain = planet.data;
+    if (state.decipherArmed && planet.anomaly) {
+      gain = planet.data * 2;
+      state.decipherArmed = false;
+      game.setBanner(`DECIPHERED — +${gain} DATA`);
+    }
+    state.data += gain;
     state.stats.scans += 1;
+    state.fx.scanPulse = { x: near.pos.x, y: near.pos.y, r: planet.radius, t: 0 };
     const type = PLANET_TYPES[planet.type];
     game.addCodex('planet', `${type.name} world`, `${planet.name}: ${type.desc} Resources: ${planet.resources}.`);
     if (planet.anomaly) game.addCodex('anomaly', planet.anomaly, `Detected on ${planet.name} (${type.name} world).`);
-    game.say(`Scanned ${planet.name} (${type.name})${planet.anomaly ? ` — anomaly: ${planet.anomaly}` : ''}. +${planet.data} survey data.`);
+    game.say(`Scanned ${planet.name} (${type.name})${planet.anomaly ? ` — anomaly: ${planet.anomaly}` : ''}. +${gain} survey data.`);
     game.checkEnd();
     return { ok: true, message: `Scanned ${planet.name}.`, event: EVENT_SCAN };
   };
@@ -368,11 +475,102 @@ export function createGame(seed) {
     state.stardate += ECONOMY.landingStardates;
     state.stats.landings += 1;
     state.event = buildEvent(game, planet);
+    state.fx.cutIn = state.event.speaker;
+    state.fx.cutInT = 1.2;
     state.prevScreen = SCREEN_FLIGHT;
     state.screen = SCREEN_EVENT;
     game.say(`Landing on ${planet.name}.`);
     game.checkEnd();
     return { ok: true, message: `Landed on ${planet.name}.`, event: EVENT_LAND };
+  };
+
+  /** Nearest unboarded derelict in the current system, if any. */
+  game.nearestDerelict = function nearestDerelict() {
+    const sys = game.currentSystem();
+    let best = null;
+    let bestD = Infinity;
+    for (const derelict of sys.derelicts) {
+      if (derelict.boarded) continue;
+      const pos = derelictPosition(sys, derelict, state.time);
+      const d = dist(state.ship.x, state.ship.y, pos.x, pos.y);
+      if (d < bestD) {
+        bestD = d;
+        best = { derelict, pos, distance: d };
+      }
+    }
+    return best;
+  };
+
+  /** Board the nearest derelict in range: opens its choice-driven event. */
+  game.boardDerelict = function boardDerelict() {
+    if (state.result) return { ok: false, message: 'Expedition over.' };
+    const near = game.nearestDerelict();
+    if (!near || near.distance > DERELICT.dockRange) {
+      return { ok: false, message: 'No derelict in boarding range. Fly closer.' };
+    }
+    state.event = buildDerelictEvent(game, near.derelict);
+    state.fx.cutIn = state.event.speaker;
+    state.fx.cutInT = 1.2;
+    state.prevScreen = SCREEN_FLIGHT;
+    state.screen = SCREEN_EVENT;
+    game.say('Boarding the derelict.');
+    return { ok: true, message: 'Boarding the derelict.' };
+  };
+
+  /** Fire an officer's ability (keys 1–6 in flight). Cooldowns tick in stepFlight. */
+  game.useAbility = function useAbility(id) {
+    if (state.result) return { ok: false, message: 'Expedition over.' };
+    const crew = CREW.find((c) => c.id === id);
+    if (!crew) return { ok: false, message: 'No such officer.' };
+    if (state.abilities[id] > 0) {
+      return { ok: false, message: `${crew.ability.name} is recharging (${Math.ceil(state.abilities[id])}s).` };
+    }
+    const sys = game.currentSystem();
+    if (id === 'aurora') {
+      let gained = 0;
+      let count = 0;
+      for (const planet of sys.planets) {
+        if (state.scanned.includes(planet.id)) continue;
+        state.scanned.push(planet.id);
+        gained += planet.data;
+        count += 1;
+        const type = PLANET_TYPES[planet.type];
+        game.addCodex('planet', `${type.name} world`, `${planet.name}: ${type.desc} Resources: ${planet.resources}.`);
+        if (planet.anomaly) game.addCodex('anomaly', planet.anomaly, `Detected on ${planet.name} (${type.name} world).`);
+      }
+      state.data += gained;
+      state.stats.scans += count;
+      game.setBanner(`INSPIRE — ${count} PLANETS SCANNED`);
+      game.say(`Captain Vane inspires the crew: the whole ${sys.name} system is scanned at once. +${gained} survey data.`);
+    } else if (id === 'selene') {
+      if (state.selectedSystem === state.systemIndex) {
+        return { ok: false, message: 'Select a different system on the star map first (M, then click a system).' };
+      }
+      const res = game.warpTo(state.selectedSystem, true);
+      if (!res.ok) return res;
+      game.setBanner('STAR CHART — FREE WARP');
+    } else if (id === 'mira') {
+      if (state.hull >= game.maxHull()) return { ok: false, message: 'Hull already at full integrity.' };
+      state.hull = Math.min(game.maxHull(), state.hull + 30);
+      game.setBanner('PATCH — HULL +30');
+      game.say('Chief Okafor patches the hull in a blur of welding sparks. +30 hull.');
+    } else if (id === 'ilya') {
+      state.decipherArmed = true;
+      game.setBanner('DECIPHER ARMED');
+      game.say('Dr. Sorren tunes the decoders: the next anomaly scan pays double data.');
+    } else if (id === 'lyra') {
+      state.accordT = 25;
+      game.setBanner('STARLIGHT ACCORD — STORMS CALM');
+      game.say('Ambassador Veylara sings the storm into stillness. Ion storms are harmless for 25 seconds.');
+    } else if (id === 'momo') {
+      state.data += 30;
+      game.setBanner('SIGNAL BOOST — +30 DATA');
+      game.say('Lt. Tachibana sweeps every frequency at once: +30 survey data from the comms net.');
+    }
+    state.abilities[id] = crew.ability.cooldown;
+    state.stats.abilitiesUsed += 1;
+    game.checkEnd();
+    return { ok: true, message: `${crew.ability.name} used.` };
   };
 
   game.chooseEventOption = function chooseEventOption(index) {
@@ -452,10 +650,21 @@ export function createGame(seed) {
     state.time += dt;
     if (state.messageT > 0) state.messageT = Math.max(0, state.messageT - dt);
     if (state.invulnerable > 0) state.invulnerable = Math.max(0, state.invulnerable - dt);
+    game.tickFx(dt);
+    for (const id of Object.keys(state.abilities)) {
+      if (state.abilities[id] > 0) state.abilities[id] = Math.max(0, state.abilities[id] - dt);
+    }
+    if (state.accordT > 0) state.accordT = Math.max(0, state.accordT - dt);
+    const sling = state.slingshot;
+    if (sling.cooldown > 0) sling.cooldown = Math.max(0, sling.cooldown - dt);
+    if (sling.burstT > 0) sling.burstT = Math.max(0, sling.burstT - dt);
 
     const ship = state.ship;
+    const sys = game.currentSystem();
     const thrust = SHIP.thrust + SHIP.thrustPerEngine * state.upgrades.engine;
-    const maxSpeed = SHIP.maxSpeed + SHIP.maxSpeedPerEngine * state.upgrades.engine;
+    const maxSpeed = sling.burstT > 0
+      ? SLINGSHOT.burstCap
+      : SHIP.maxSpeed + SHIP.maxSpeedPerEngine * state.upgrades.engine;
     let ax = 0;
     let ay = 0;
     ship.thrusting = false;
@@ -471,13 +680,77 @@ export function createGame(seed) {
       }
     }
     // Gentle pull from the star (a gravity well to fly around, not into).
-    const sys = game.currentSystem();
     const dx = 480 - ship.x;
     const dy = 270 - ship.y;
     const r = Math.max(60, Math.hypot(dx, dy));
     const g = 9000 / (r * r);
     ax += (dx / r) * g;
     ay += (dy / r) * g;
+
+    // Gravity slingshot: skimming the star builds charge; leaving the ring (or
+    // filling it) releases a burst plus bonus survey data.
+    const starDist = Math.hypot(dx, dy);
+    const inRing = starDist < SLINGSHOT.outer && starDist > sys.starRadius + 24;
+    if (inRing && sling.cooldown <= 0) {
+      sling.charge = Math.min(1, sling.charge + SLINGSHOT.chargeRate * dt);
+      if (sling.charge >= 1) {
+        releaseSlingshot(1);
+      }
+    } else if (!inRing) {
+      if (sling.charge >= 0.25 && sling.cooldown <= 0) releaseSlingshot(sling.charge);
+      else sling.charge = Math.max(0, sling.charge - SLINGSHOT.decayRate * dt);
+    }
+
+    function releaseSlingshot(power) {
+      const mult = 1 + (SLINGSHOT.burstMult - 1) * power;
+      const speed = Math.hypot(ship.vx, ship.vy);
+      if (speed > 20) {
+        ship.vx = (ship.vx / speed) * Math.min(SLINGSHOT.burstCap, speed * mult);
+        ship.vy = (ship.vy / speed) * Math.min(SLINGSHOT.burstCap, speed * mult);
+      } else {
+        // Barely moving: fling the ship along its facing.
+        ship.vx = Math.cos(ship.angle) * 300 * power;
+        ship.vy = Math.sin(ship.angle) * 300 * power;
+      }
+      const bonus = Math.round(SLINGSHOT.dataBonus * power);
+      state.data += bonus;
+      state.stats.assists += 1;
+      sling.charge = 0;
+      sling.cooldown = SLINGSHOT.cooldown;
+      sling.burstT = 1.4;
+      state.fx.shake = Math.max(state.fx.shake, 0.25);
+      state.fx.cutIn = 'aurora';
+      state.fx.cutInT = 1.2;
+      game.setBanner(`GRAVITY ASSIST! +${bonus} DATA`);
+      game.say(`Gravity assist! The star flings the Astraea onward. +${bonus} survey data.`);
+    }
+
+    // Ion storms: moving hazard zones — damage and drift inside, but a calm core
+    // hides a rich data cache (risk/reward). The Accord suspends the danger.
+    const inAccord = state.accordT > 0;
+    for (const storm of sys.storms) {
+      const sp = stormPosition(sys, storm, state.time);
+      const d = dist(ship.x, ship.y, sp.x, sp.y);
+      if (d < storm.radius) {
+        if (d < STORM.coreRadius && !storm.coreTaken) {
+          storm.coreTaken = true;
+          state.data += STORM.cacheData;
+          state.stats.caches += 1;
+          game.addCodex('anomaly', 'Ion Storm Core', `A calm eye inside an ion storm in the ${sys.name} system, rich with trapped transmissions.`);
+          state.fx.cutIn = 'lyra';
+          state.fx.cutInT = 1.2;
+          game.setBanner(`STORM CACHE SECURED +${STORM.cacheData} DATA`);
+          game.say(`Storm core reached! A cache of trapped transmissions: +${STORM.cacheData} survey data.`);
+        }
+        if (!inAccord) {
+          state.hull = Math.max(0, state.hull - STORM.damagePerSecond * dt);
+          // Deterministic wobble (a function of time, never the RNG stream).
+          ax += Math.sin(state.time * 2.3) * STORM.drift;
+          ay += Math.cos(state.time * 1.9) * STORM.drift;
+          if (state.fx.shake < 0.12) state.fx.shake = 0.12;
+        }
+      }
+    }
 
     ship.vx += ax * dt;
     ship.vy += ay * dt;
@@ -505,6 +778,7 @@ export function createGame(seed) {
       state.invulnerable = 1;
       ship.vx = -ship.vx * 0.6;
       ship.vy = -ship.vy * 0.6;
+      state.fx.shake = 0.5;
       events |= EVENT_HIT;
       game.say('Too close to the star! Hull scorched: -18.');
     }
@@ -515,6 +789,7 @@ export function createGame(seed) {
         state.invulnerable = 1;
         ship.vx = -ship.vx * 0.5;
         ship.vy = -ship.vy * 0.5;
+        state.fx.shake = 0.4;
         events |= EVENT_HIT;
         game.say(`Clipped ${planet.name}: -8 hull.`);
       }
@@ -561,7 +836,10 @@ export function createGame(seed) {
 
   // Seed the codex with the expedition brief.
   game.addCodex('note', 'Expedition Brief', 'Chart the sector. Recover the three Lost Ark beacons at the sector heart. Return before stardate 90.');
-  game.addCodex('note', 'Astraea Survey Corps', 'An all-women survey corps. Captain Aurora Vane commands; Lt. Kurosawa navigates; Chief Okafor keeps the ship whole; Dr. Sorren reads the dead languages.');
+  game.addCodex('note', 'Astraea Survey Corps', 'An all-women survey corps. Captain Aurora Vane commands; Lt. Kurosawa navigates; Chief Okafor keeps the ship whole; Dr. Sorren reads the dead languages; Ambassador Veylara speaks for the starfaring peoples; Lt. Tachibana keeps every frequency singing.');
+  game.addCodex('note', 'Gravity Assist', 'Skim a star to charge a slingshot, then ride the burst out — the Corps pays bonus data for a well-flown assist.');
+  game.addCodex('note', 'Ion Storms', 'Moving storms chew hulls and scatter controls — but their calm cores hide rich caches of trapped transmissions.');
+  game.addCodex('note', 'Derelict Ships', 'Pre-Corps wrecks drift the sector. Board them: salvage, search for survivors, or leave them to their ghosts.');
 
   return game;
 }

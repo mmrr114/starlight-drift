@@ -95,14 +95,25 @@ export function stageShot(name, game) {
   const state = game.state;
   if (name === 'play') {
     state.screen = SCREEN_FLIGHT;
-    game.warpTo(1);
+    // Pick the richest system: one with an ion storm, so the frame shows the storm,
+    // the slingshot ring and the ship mid-survey all at once.
+    const stormSys = state.sector.systems.find((s) => s.index > 0 && s.storms.length > 0);
+    game.warpTo(stormSys ? stormSys.index : 1);
     scanNearest(game);
-    // Fly on toward a second planet so the frame shows a ship mid-survey.
-    const near = game.nearestPlanet();
-    if (near && !state.scanned.includes(near.planet.id)) {
-      const pos = planetPosition(game.currentSystem(), near.planet, state.time);
-      for (let i = 0; i < 8 / STEP; i += 1) game.stepFlight(STEP, steerTo(game, pos.x, pos.y));
+    // Fly in toward the star and hold in the slingshot ring until the charge is high.
+    const ringPoint = { x: 480 + 105, y: 270 };
+    for (let i = 0; i < 30 / STEP; i += 1) {
+      if (state.slingshot.charge >= 0.75 || state.result) break;
+      // Keep clear of the star itself: the ring point sits just outside the burn zone.
+      game.stepFlight(STEP, steerTo(game, ringPoint.x, ringPoint.y));
+      if (state.ship.y > 270 && Math.hypot(state.ship.x - 480, state.ship.y - 270) < 70) break;
     }
+    // Stage the moment: charge held, a fresh scan pulse, a banner and a cut-in
+    // from the new communications officer.
+    state.fx.banner = 'GRAVITY ASSIST CHARGING';
+    state.fx.bannerT = 3;
+    state.fx.cutIn = 'momo';
+    state.fx.cutInT = 2;
     state.screen = SCREEN_FLIGHT;
     return { screen: SCREEN_FLIGHT, best: game.computeScore().total };
   }
