@@ -87,6 +87,19 @@ function landOn(game, systemIndex, planetId, optionIndex) {
   return true;
 }
 
+/** Resolve a pending Guardian choice or bond scene the honest way. */
+function settlePending(game, guardianOption) {
+  const state = game.state;
+  if (state.event && state.event.guardianChoice) {
+    game.chooseEventOption(guardianOption === 0 ? 0 : 1);
+    game.closeEvent();
+  }
+  if (state.event && state.event.bond) {
+    game.chooseEventOption(0);
+    game.closeEvent();
+  }
+}
+
 /**
  * Set `game` to the named scene (start, play or end; any other name is start) and return
  * the screen to draw over it and the best score to show.
@@ -95,21 +108,61 @@ export function stageShot(name, game) {
   const state = game.state;
   if (name === 'play') {
     state.screen = SCREEN_FLIGHT;
-    // Pick the richest system: one with an ion storm, so the frame shows the storm,
-    // the slingshot ring and the ship mid-survey all at once.
+    // Recover the first two beacons through the real rules to wake the Guardian,
+    // then take the FIGHT and fly at it until a volley is in flight and the
+    // core is exposed — the climax frame.
+    for (const sys of state.sector.systems) {
+      if (!sys.isBeaconSystem) continue;
+      if (state.beacons >= 2) break;
+      if (state.systemIndex !== sys.index) game.warpTo(sys.index);
+      const beacon = sys.planets.find((p) => p.beacon);
+      if (beacon) landOn(game, sys.index, beacon.id, 0);
+      if (state.result) break;
+      if (state.event && state.event.guardianChoice) {
+        game.chooseEventOption(0); // FIGHT
+        game.closeEvent();
+        // Stage the fight with a fresh hull: the frame is about the encounter,
+        // not the wear of the flight that led to it.
+        state.hull = state.maxHull;
+      } else {
+        settlePending(game, 1);
+      }
+    }
+    const g = state.guardian;
+    if (g && g.phase === 'fight' && !state.result) {
+      // Hold ~180 from the construct — outside core-strike range, close enough
+      // that the patterned volleys stay visible in the frame — and wait for a
+      // volley to be in flight while the core is exposed.
+      const gd = Math.hypot(g.x - 480, g.y - 270) || 1;
+      const hold = { x: g.x + ((480 - g.x) / gd) * 180, y: g.y + ((270 - g.y) / gd) * 180 };
+      for (let i = 0; i < 60 * 30; i += 1) {
+        if (state.result) break;
+        const d = Math.hypot(state.ship.x - g.x, state.ship.y - g.y);
+        if (g.coreExposed && g.volley.length > 0 && d < 220) break;
+        // Weave slightly so the volleys fly past instead of all landing.
+        const weave = Math.sin(i / 28) * 40;
+        const px = -((hold.y - g.y) / 180);
+        const py = (hold.x - g.x) / 180;
+        game.stepFlight(STEP, steerTo(game, hold.x + px * weave, hold.y + py * weave));
+      }
+      state.fx.banner = g.kind === 'guardian' ? 'THE ARK GUARDIAN' : 'PIRATE AMBUSH';
+      state.fx.bannerT = 3;
+      state.fx.cutIn = 'aurora';
+      state.fx.cutInT = 3;
+      state.screen = SCREEN_FLIGHT;
+      return { screen: SCREEN_FLIGHT, best: game.computeScore().total };
+    }
+    // Fallback: the old slingshot frame if the Guardian never woke.
+    state.screen = SCREEN_FLIGHT;
     const stormSys = state.sector.systems.find((s) => s.index > 0 && s.storms.length > 0);
     game.warpTo(stormSys ? stormSys.index : 1);
     scanNearest(game);
-    // Fly in toward the star and hold in the slingshot ring until the charge is high.
     const ringPoint = { x: 480 + 105, y: 270 };
     for (let i = 0; i < 30 / STEP; i += 1) {
       if (state.slingshot.charge >= 0.75 || state.result) break;
-      // Keep clear of the star itself: the ring point sits just outside the burn zone.
       game.stepFlight(STEP, steerTo(game, ringPoint.x, ringPoint.y));
       if (state.ship.y > 270 && Math.hypot(state.ship.x - 480, state.ship.y - 270) < 70) break;
     }
-    // Stage the moment: charge held, a fresh scan pulse, a banner and a cut-in
-    // from the new communications officer.
     state.fx.banner = 'GRAVITY ASSIST CHARGING';
     state.fx.bannerT = 3;
     state.fx.cutIn = 'momo';
@@ -147,15 +200,52 @@ export function stageShot(name, game) {
     if (state.event) return { screen: SCREEN_EVENT, best: game.computeScore().total };
     return { screen: SCREEN_FLIGHT, best: game.computeScore().total };
   }
-  // end: recover all three beacons through the real rules, then show the results screen.
+  if (name === 'bond') {
+    state.screen = SCREEN_FLIGHT;
+    game.warpTo(1);
+    const planet = game.currentSystem().planets[0];
+    if (flyTo(game, planet, game.scanRange())) game.scanPlanet(planet);
+    if (flyTo(game, planet, ECONOMY.landRange)) game.landPlanet();
+    if (state.event) game.chooseEventOption(0);
+    game.closeEvent(); // opens the queued bond scene
+    state.message = '';
+    state.messageT = 0;
+    if (state.event && state.event.bond) return { screen: SCREEN_EVENT, best: game.computeScore().total };
+    return { screen: SCREEN_FLIGHT, best: game.computeScore().total };
+  }
+  // end: recover all three beacons through the real rules, then show the
+  // planet-surface landing panorama of the final beacon recovery.
   if (name === 'end') {
     state.screen = SCREEN_FLIGHT;
+    let lastBeacon = null;
     for (const sys of state.sector.systems) {
       if (!sys.isBeaconSystem) continue;
       if (state.systemIndex !== sys.index) game.warpTo(sys.index);
       const beacon = sys.planets.find((p) => p.beacon);
-      if (beacon) landOn(game, sys.index, beacon.id, 0);
+      if (!beacon) continue;
+      if (state.beacons === 2) {
+        // The final beacon: land and recover, but keep the event open so the
+        // surface panorama is the frame.
+        if (!flyTo(game, beacon, game.scanRange())) break;
+        game.scanPlanet(beacon);
+        if (!flyTo(game, beacon, ECONOMY.landRange)) break;
+        if (!game.landPlanet().ok) break;
+        if (state.event) game.chooseEventOption(0);
+        lastBeacon = beacon;
+        break;
+      }
+      landOn(game, sys.index, beacon.id, 0);
+      settlePending(game, 1);
       if (state.result) break;
+    }
+    if (state.result && state.result.win && lastBeacon) {
+      state.surface = { planet: lastBeacon, t: 999 };
+      state.screen = SCREEN_EVENT;
+      state.fx.banner = 'LOST ARK BEACON SECURED';
+      state.fx.bannerT = 3;
+      state.fx.cutIn = 'aurora';
+      state.fx.cutInT = 3;
+      return { screen: SCREEN_EVENT, best: state.result.score.total };
     }
     if (!state.result) {
       // The autopilot fell short: finish the expedition the honest way the rules allow —

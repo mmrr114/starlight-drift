@@ -197,6 +197,32 @@ export const DERELICT = {
   salvageData: 25,
 };
 
+/** Tuning for the v3 signature climax — the Ark Guardian encounter. */
+export const GUARDIAN = {
+  hp: 3, // core strikes needed to defeat it
+  volleyEvery: 2.8, // seconds between patterned volleys
+  volleySize: 3, // projectiles per volley, plus 0–1 seeded extra
+  volleySpeed: 230,
+  volleyDamage: 6,
+  coreExposedTime: 2.4, // seconds the core stays exposed after each volley
+  strikeRange: 150, // distance from the construct inside which the core can be struck
+  strikeEvery: 0.6, // seconds between core strikes while in range
+  evadeTime: 18, // seconds the minefield run lasts
+  evadeMines: 12,
+  evadeDataCost: 20, // data lost for choosing to run
+  mineDamage: 8,
+  fightRewardData: 120,
+  fightRewardCredits: 150,
+  evadeRewardData: 60,
+  evadeRewardCredits: 80,
+  dormantHull: 20, // the fight is lost (Guardian goes dormant) at or below this hull
+  reengageHull: 60, // hull needed to re-engage a dormant Guardian
+  scorePoints: 150,
+};
+
+/** One bond scene is worth this many score points once forged. */
+export const BOND_POINTS = 10;
+
 export const PALETTE = {
   backdrop: '#05070f',
   panel: '#10182b',

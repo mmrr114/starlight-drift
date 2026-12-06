@@ -103,7 +103,11 @@ function planetPos(game, planet) {
   check('land: choosing an option resolves', chosen.ok === true && game.state.event.result !== null);
   check('land: option changed the game state', game.state.data !== dataBefore || game.state.hull < 100 || game.state.credits !== 60);
   game.closeEvent();
-  check('land: closing the event returns to flight', game.state.screen === SCREEN_FLIGHT && game.state.event === null);
+  check('land: closing the event opens a queued bond scene', game.state.screen === SCREEN_EVENT && game.state.event !== null && game.state.event.bond === true);
+  game.chooseEventOption(0);
+  game.closeEvent();
+  check('land: closing the bond scene returns to flight', game.state.screen === SCREEN_FLIGHT && game.state.event === null);
+  check('land: bond scene recorded', game.state.bonds.length === 1);
 }
 
 // --- 5. Economy -------------------------------------------------------------
@@ -180,7 +184,7 @@ function planetPos(game, planet) {
   check('shot play: fuel remains after the staged flight', playGame.state.fuel > 0 && !playGame.state.result);
   const endGame = createGame(1);
   const end = stageShot('end', endGame);
-  check('shot end: results screen staged', end.screen === SCREEN_RESULTS, `screen ${end.screen}`);
+  check('shot end: surface panorama staged on the final beacon', end.screen === SCREEN_EVENT && endGame.state.surface !== null, `screen ${end.screen}`);
   check('shot end: expedition won with 3 beacons', endGame.state.result && endGame.state.result.win && endGame.state.beacons === 3, `beacons ${endGame.state.beacons}`);
   check('shot end: final score is positive', endGame.state.result && endGame.state.result.score.total > 1500, `score ${endGame.state.result && endGame.state.result.score.total}`);
 }
@@ -357,16 +361,170 @@ function planetPos(game, planet) {
   check('ability: cooldown ticks down in flight', gCd.state.abilities.momo < 45 && gCd.state.abilities.momo > 30, `cooldown ${gCd.state.abilities.momo}`);
 }
 
-// --- 17. v2 shot staging ---------------------------------------------------------
+// --- 17. v3 shot staging: the play shot is the Guardian climax ----------------
 {
   const playGame = createGame(1);
   const play = stageShot('play', playGame);
-  check('shot play v2: flight screen staged', play.screen === SCREEN_FLIGHT);
-  check('shot play v2: slingshot charge held in frame', playGame.state.slingshot.charge >= 0.5, `charge ${playGame.state.slingshot.charge}`);
-  check('shot play v2: discovery banner staged', playGame.state.fx.banner === 'GRAVITY ASSIST CHARGING');
-  check('shot play v2: officer cut-in staged', playGame.state.fx.cutIn === 'momo');
-  check('shot play v2: autopilot scanned at least one planet', playGame.state.stats.scans >= 1, `scans ${playGame.state.stats.scans}`);
-  check('shot play v2: expedition still alive', playGame.state.fuel > 0 && !playGame.state.result);
+  check('shot play v3: flight screen staged', play.screen === SCREEN_FLIGHT);
+  check('shot play v3: Guardian encounter active', playGame.state.guardian !== null && playGame.state.guardian.phase === 'fight', `phase ${playGame.state.guardian && playGame.state.guardian.phase}`);
+  check('shot play v3: a volley is in flight', playGame.state.guardian.volley.length > 0, `volley ${playGame.state.guardian.volley.length}`);
+  check('shot play v3: core exposed for the strike', playGame.state.guardian.coreExposed === true);
+  check('shot play v3: ship closed in on the Guardian', Math.hypot(playGame.state.ship.x - playGame.state.guardian.x, playGame.state.ship.y - playGame.state.guardian.y) < 220);
+  check('shot play v3: climax banner staged', playGame.state.fx.banner === 'THE ARK GUARDIAN' || playGame.state.fx.banner === 'PIRATE AMBUSH', `banner ${playGame.state.fx.banner}`);
+  check('shot play v3: officer cut-in staged', playGame.state.fx.cutIn === 'aurora');
+  check('shot play v3: expedition still alive', playGame.state.fuel > 0 && !playGame.state.result);
+}
+
+// --- 18. The Ark Guardian -------------------------------------------------------
+{
+  // Drive a game to the second beacon through the real rules, settling any
+  // pending bond scenes on the way.
+  function recoverBeacons(game, count) {
+    for (const sys of game.state.sector.systems) {
+      if (!sys.isBeaconSystem) continue;
+      if (game.state.beacons >= count) break;
+      if (game.state.systemIndex !== sys.index) game.warpTo(sys.index);
+      const beacon = sys.planets.find((p) => p.beacon);
+      const pos = planetPos(game, beacon);
+      flyShipTo(game, pos.x, pos.y);
+      game.scanPlanet(beacon);
+      flyShipTo(game, pos.x, pos.y);
+      game.landPlanet();
+      game.chooseEventOption(0);
+      game.closeEvent();
+      if (game.state.event && game.state.event.bond) {
+        game.chooseEventOption(0);
+        game.closeEvent();
+      }
+    }
+  }
+
+  const game = createGame(1);
+  recoverBeacons(game, 1);
+  check('guardian: no encounter after the first beacon', game.state.guardian === null);
+  recoverBeacons(game, 2);
+  check('guardian: choice opens after the second beacon', game.state.event !== null && game.state.event.guardianChoice === true, `event ${game.state.event && game.state.event.title}`);
+  check('guardian: two options — fight or evade', game.state.event.options.length === 2);
+  const kind = game.state.guardian.kind;
+  check('guardian: kind is guardian or pirates', kind === 'guardian' || kind === 'pirates', `kind ${kind}`);
+  check('guardian: 3 core hit points', game.state.guardian.hp === 3);
+
+  // FIGHT: close in on the core and strike it between volleys.
+  game.chooseEventOption(0);
+  game.closeEvent();
+  check('guardian: fight phase after choosing fight', game.state.guardian.phase === 'fight');
+  const g = game.state.guardian;
+  flyShipTo(game, g.x + 100, g.y);
+  let won = false;
+  for (let i = 0; i < 60 * 40; i += 1) {
+    if (game.state.guardianDone) { won = true; break; }
+    if (game.state.result) break;
+    game.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+    // Hold position near the core (thrust is off; nudge back if drifting).
+    if (Math.hypot(game.state.ship.x - g.x, game.state.ship.y - g.y) > 140) flyShipTo(game, g.x + 100, g.y);
+  }
+  check('guardian: fight is winnable by core strikes', won === true && game.state.guardianDone === true, `done ${game.state.guardianDone}`);
+  check('guardian: victory pays data and credits', game.state.data >= 120 && game.state.credits >= 150, `data ${game.state.data} credits ${game.state.credits}`);
+  check('guardian: codex records the encounter', game.state.codex.some((e) => e.kind === 'guardian'));
+  check('guardian: score counts the victory', game.computeScore().guardianPoints === 150);
+
+  // EVADE: choose to run, survive the minefield, keep the hull whole.
+  const game2 = createGame(1);
+  recoverBeacons(game2, 2);
+  const dataBefore = game2.state.data;
+  game2.chooseEventOption(1);
+  game2.closeEvent();
+  check('guardian: evade phase after choosing evade', game2.state.guardian.phase === 'evade');
+  check('guardian: evade costs 20 data up front', game2.state.data === Math.max(0, dataBefore - 20), `data ${game2.state.data}`);
+  check('guardian: minefield spawned', game2.state.guardian.mines.length === 12);
+  const hullBefore = game2.state.hull;
+  // Fly the run properly: flee the nearest mine whenever one closes in.
+  for (let i = 0; i < 60 * 20; i += 1) {
+    if (game2.state.guardianDone) break;
+    const ship = game2.state.ship;
+    let nearest = null;
+    let bd = Infinity;
+    for (const m of game2.state.guardian.mines) {
+      const d = Math.hypot(m.x - ship.x, m.y - ship.y);
+      if (d < bd) { bd = d; nearest = m; }
+    }
+    let input = { up: false, down: false, left: false, right: false };
+    if (nearest && bd < 110) {
+      const dx = ship.x - nearest.x;
+      const dy = ship.y - nearest.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const want = 200;
+      const ax = (dx / d) * want - ship.vx;
+      const ay = (dy / d) * want - ship.vy;
+      input = { up: ay < -12, down: ay > 12, left: ax < -12, right: ax > 12 };
+    }
+    game2.stepFlight(STEP, input);
+  }
+  check('guardian: evade run completes', game2.state.guardianDone === true, `done ${game2.state.guardianDone}`);
+  check('guardian: clean evade keeps the hull whole', game2.state.hull === hullBefore, `hull ${game2.state.hull}`);
+
+  // DEFEAT is not a death spiral: hull at the floor makes the Guardian go
+  // dormant, the expedition lives, and a repaired hull can re-engage.
+  const game3 = createGame(1);
+  recoverBeacons(game3, 2);
+  game3.chooseEventOption(0);
+  game3.closeEvent();
+  game3.state.hull = 20;
+  game3.stepFlight(STEP, { up: false, down: false, left: false, right: false });
+  check('guardian: low hull makes it go dormant, not fatal', game3.state.guardian.phase === 'dormant' && !game3.state.result, `phase ${game3.state.guardian.phase}`);
+  game3.state.hull = 100;
+  const gSys = game3.state.guardian.systemIndex;
+  game3.warpTo(0);
+  game3.warpTo(gSys);
+  check('guardian: warping back with a repaired hull reopens the choice', game3.state.event !== null && game3.state.event.guardianChoice === true, `event ${game3.state.event && game3.state.event.title}`);
+
+  // Determinism: the same seed wakes the same kind of encounter.
+  const ga = createGame(1);
+  recoverBeacons(ga, 2);
+  const gb = createGame(1);
+  recoverBeacons(gb, 2);
+  check('guardian: same seed, same encounter kind and position', ga.state.guardian.kind === gb.state.guardian.kind && ga.state.guardian.x === gb.state.guardian.x && ga.state.guardian.y === gb.state.guardian.y);
+}
+
+// --- 19. Crew bond scenes ---------------------------------------------------------
+{
+  const { BOND_SCENES } = await import('../game/src/bonds.js');
+  const { CREW } = await import('../game/src/config.js');
+  check('bonds: 10 scenes', BOND_SCENES.length === 10, `found ${BOND_SCENES.length}`);
+  check('bonds: every scene has two adult officers and 3–5 lines', BOND_SCENES.every((s) => s.pair.length === 2 && s.pair.every((id) => CREW.some((c) => c.id === id)) && s.lines.length >= 3 && s.lines.length <= 5));
+  check('bonds: every line is spoken by one of the pair', BOND_SCENES.every((s) => s.lines.every((l) => s.pair.includes(l.who))));
+  check('bonds: triggers cover landing, station, beacon, storm, derelict', ['landing', 'station', 'beacon', 'storm', 'derelict'].every((t) => BOND_SCENES.some((s) => s.trigger === t)));
+  check('bonds: no romance or sexual content in the text', BOND_SCENES.every((s) => !/kiss|love|lover|bed|naked|undress/i.test(s.lines.map((l) => l.text).join(' '))));
+
+  const game = createGame(1);
+  game.queueBond('landing');
+  check('bonds: landing queues the first landing scene', game.state.bondPending === 'chart-and-compass', `pending ${game.state.bondPending}`);
+  game.openBond(game.state.bondPending);
+  game.state.bondPending = null;
+  check('bonds: scene opens as a dialogue event', game.state.event !== null && game.state.event.bond === true && game.state.event.lines.length === 4);
+  game.chooseEventOption(0);
+  check('bonds: completing the scene records it', game.state.bonds.includes('chart-and-compass'));
+  check('bonds: codex gains a bond entry', game.state.codex.some((e) => e.kind === 'bond' && e.name === "A Captain's Chart"));
+  check('bonds: score counts forged bonds', game.computeScore().bondPoints === 10);
+  game.queueBond('landing');
+  check('bonds: a played scene is never queued again', game.state.bondPending === 'static-and-solder', `pending ${game.state.bondPending}`);
+}
+
+// --- 20. Planet-surface landing moment ----------------------------------------------
+{
+  const game = createGame(1);
+  game.warpTo(1);
+  const planet = game.currentSystem().planets[0];
+  const pos = planetPos(game, planet);
+  flyShipTo(game, pos.x, pos.y);
+  game.scanPlanet();
+  const landed = game.landPlanet();
+  check('surface: landing stages the panorama', landed.ok === true && game.state.surface !== null && game.state.surface.planet.id === planet.id, `surface ${game.state.surface && game.state.surface.planet.id}`);
+  check('surface: event screen still opens behind the panorama', game.state.screen === SCREEN_EVENT && game.state.event !== null);
+  game.chooseEventOption(0);
+  check('surface: options still resolve under the panorama', game.state.event.result !== null);
+  game.closeEvent();
+  check('surface: closing the event clears the panorama', game.state.surface === null);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

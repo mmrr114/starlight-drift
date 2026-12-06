@@ -4,7 +4,7 @@
 // terminators and atmosphere rims, a detailed multi-part survey ship, ion storms,
 // derelict wrecks, and sculpted portraits of the Astraea's six officers in
 // fully-covering dress uniforms. Clickable buttons are reported through `hotspots`.
-import { CREW, DERELICT, ECONOMY, FIELD, FONT, PALETTE, PLANET_TYPES, SLINGSHOT, STORM, SYSTEM_THEMES, UPGRADES } from './config.js';
+import { CREW, DERELICT, ECONOMY, FIELD, FONT, GUARDIAN, PALETTE, PLANET_TYPES, SLINGSHOT, STORM, SYSTEM_THEMES, UPGRADES } from './config.js';
 import { createRandom } from './random.js';
 import { derelictPosition, planetPosition, stormPosition } from './sector.js';
 import {
@@ -21,7 +21,8 @@ function mix(hexA, hexB, t) {
   const a = hexRgb(hexA);
   const b = hexRgb(hexB);
   const c = a.map((v, i) => Math.round(v + (b[i] - v) * t));
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
+  // Return hex so the result also works inside rgba().
+  return `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function rgba(hex, alpha) {
@@ -61,14 +62,34 @@ function nebulaFor(themeKey, seedNum) {
   if (NEBULA_CACHE.has(key)) return NEBULA_CACHE.get(key);
   const theme = SYSTEM_THEMES[themeKey] || SYSTEM_THEMES.void;
   const rng = createRandom(seedNum * 31 + 7);
-  const blobs = [];
-  for (let i = 0; i < 6; i += 1) {
-    blobs.push({
-      x: rng() * FIELD.width,
-      y: rng() * FIELD.height,
-      r: 120 + rng() * 180,
-      color: theme.nebula[i % theme.nebula.length],
-      a: 0.10 + rng() * 0.12,
+  // Three depth layers: far (wide, faint), mid (mixed with the system glow),
+  // near (rich, saturated) — each with its own parallax factor in starfield().
+  function layer(count, rMin, rMax, aMin, aMax, glowMix) {
+    const blobs = [];
+    for (let i = 0; i < count; i += 1) {
+      const base = theme.nebula[i % theme.nebula.length];
+      blobs.push({
+        x: rng() * FIELD.width,
+        y: rng() * FIELD.height,
+        r: rMin + rng() * (rMax - rMin),
+        color: glowMix > 0 ? mix(base, theme.glow, glowMix * rng()) : base,
+        a: aMin + rng() * (aMax - aMin),
+      });
+    }
+    return blobs;
+  }
+  const farBlobs = layer(5, 200, 340, 0.05, 0.10, 0);
+  const midBlobs = layer(6, 140, 260, 0.08, 0.16, 0.45);
+  const blobs = layer(6, 120, 300, 0.10, 0.22, 0.25);
+  // Bright star-forming knots where the near clouds are densest.
+  const knots = [];
+  for (let i = 0; i < 4; i += 1) {
+    const b = blobs[i % blobs.length];
+    knots.push({
+      x: b.x + (rng() - 0.5) * 80,
+      y: b.y + (rng() - 0.5) * 80,
+      r: 8 + rng() * 14,
+      color: theme.glow,
     });
   }
   // Distant galaxies: small spiral smudges.
@@ -82,13 +103,46 @@ function nebulaFor(themeKey, seedNum) {
       color: theme.nebula[(i + 1) % theme.nebula.length],
     });
   }
-  const out = { blobs, galaxies };
+  const out = { blobs, midBlobs, farBlobs, knots, galaxies };
   NEBULA_CACHE.set(key, out);
   return out;
 }
 
 function crewById(id) {
   return CREW.find((c) => c.id === id) || CREW[0];
+}
+
+// --- ambient flight density: drifting debris and distant traffic -------------
+const DRESSING_CACHE = new Map();
+function fieldDressing(seedNum, sysIndex) {
+  const key = `${seedNum}:${sysIndex}`;
+  if (DRESSING_CACHE.has(key)) return DRESSING_CACHE.get(key);
+  const rng = createRandom(seedNum * 7 + sysIndex * 131 + 5);
+  const debris = [];
+  for (let i = 0; i < 26; i += 1) {
+    debris.push({
+      x: rng() * FIELD.width,
+      y: rng() * FIELD.height,
+      r: 1 + rng() * 2.5,
+      rot: rng() * Math.PI * 2,
+      drift: 2 + rng() * 6,
+      phase: rng() * Math.PI * 2,
+      shade: 0.25 + rng() * 0.35,
+    });
+  }
+  // Distant traffic: tiny survey and freighter silhouettes on slow lanes.
+  const traffic = [];
+  for (let i = 0; i < 3; i += 1) {
+    traffic.push({
+      y: 70 + rng() * 400,
+      x0: rng() * 1100,
+      speed: (10 + rng() * 18) * (rng() < 0.5 ? 1 : -1),
+      scale: 0.28 + rng() * 0.14,
+    });
+  }
+  const out = { debris, traffic };
+  DRESSING_CACHE.set(key, out);
+  return out;
 }
 
 export function createRenderer(canvas) {
@@ -145,12 +199,37 @@ export function createRenderer(canvas) {
     context.fillStyle = theme.sky;
     context.fillRect(0, 0, FIELD.width, FIELD.height);
     const neb = nebulaFor(themeKey, state.sector ? state.sector.seed || 1 : 1);
-    for (const b of neb.blobs) {
-      const g = context.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
-      g.addColorStop(0, rgba(b.color, b.a));
-      g.addColorStop(1, rgba(b.color, 0));
-      context.fillStyle = g;
-      context.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    const px = state.ship ? (state.ship.x - 480) * 0.03 : 0;
+    const py = state.ship ? (state.ship.y - 270) * 0.03 : 0;
+    // Nebula depth layers: far, mid, near — each drifting against the ship at
+    // its own parallax, so the clouds feel deep instead of painted on.
+    const nebLayers = [
+      { list: neb.farBlobs, par: 0.15 },
+      { list: neb.midBlobs, par: 0.4 },
+      { list: neb.blobs, par: 0.8 },
+    ];
+    for (const layer of nebLayers) {
+      for (const b of layer.list) {
+        const bx = b.x - px * layer.par * 10;
+        const by = b.y - py * layer.par * 10;
+        const g = context.createRadialGradient(bx, by, 0, bx, by, b.r);
+        g.addColorStop(0, rgba(b.color, b.a));
+        g.addColorStop(1, rgba(b.color, 0));
+        context.fillStyle = g;
+        context.fillRect(bx - b.r, by - b.r, b.r * 2, b.r * 2);
+      }
+    }
+    // Star-forming knots: bright cores inside the near clouds.
+    for (const k of neb.knots) {
+      const kg = context.createRadialGradient(k.x, k.y, 0, k.x, k.y, k.r * 2.4);
+      kg.addColorStop(0, rgba(k.color, 0.5));
+      kg.addColorStop(1, rgba(k.color, 0));
+      context.fillStyle = kg;
+      context.fillRect(k.x - k.r * 2.4, k.y - k.r * 2.4, k.r * 4.8, k.r * 4.8);
+      context.fillStyle = rgba('#ffffff', 0.55);
+      context.beginPath();
+      context.arc(k.x, k.y, Math.max(1, k.r * 0.18), 0, Math.PI * 2);
+      context.fill();
     }
     for (const gal of neb.galaxies) {
       context.save();
@@ -166,8 +245,6 @@ export function createRenderer(canvas) {
       context.restore();
     }
     context.globalAlpha = 1;
-    const px = state.ship ? (state.ship.x - 480) * 0.03 : 0;
-    const py = state.ship ? (state.ship.y - 270) * 0.03 : 0;
     STAR_LAYERS.forEach((layer, li) => {
       const off = (time * layer.drift) % FIELD.width;
       const par = (li + 1) * 0.5;
@@ -952,7 +1029,7 @@ export function createRenderer(canvas) {
     }
     button(380, 252, 200, 40, 'Begin Expedition', true, 'start');
     if (best > 0) text(`Best score ${best}`, 480, 238, 15, PALETTE.accent, 'center');
-    text('Six officers. Gravity slingshots. Ion storms. Derelict ships.', 480, 168, 15, PALETTE.cyan, 'center');
+    text('Six officers. Gravity slingshots. Ion storms. Derelict ships. The Ark Guardian awaits.', 480, 168, 15, PALETTE.cyan, 'center');
   }
 
   function drawStarmap(state) {
@@ -1034,6 +1111,368 @@ export function createRenderer(canvas) {
     button(790, 452, 150, 36, 'Back to Flight', true, 'back');
   }
 
+  /** The Ark Guardian (or pirate ambush fleet): construct, volleys, mines. */
+  function drawGuardian(state) {
+    const g = state.guardian;
+    if (!g || g.systemIndex !== state.systemIndex) return;
+    if (g.phase === 'choice') return; // the choice event covers the screen
+    const dormant = g.phase === 'dormant';
+    const pulse = 0.7 + 0.3 * Math.sin(state.time * 3);
+    // Letterbox first, so the encounter's labels sit on top of the bars.
+    if (g.phase === 'fight' || g.phase === 'evade') {
+      context.fillStyle = '#000000';
+      context.fillRect(0, 0, FIELD.width, 34);
+      context.fillRect(0, FIELD.height - 34, FIELD.width, 34);
+    }
+    context.save();
+    if (dormant) context.globalAlpha = 0.45;
+    if (g.kind === 'guardian') {
+      // Menace glow.
+      const glow = context.createRadialGradient(g.x, g.y, 10, g.x, g.y, 120);
+      glow.addColorStop(0, rgba('#ffb347', dormant ? 0.06 : 0.22 * pulse));
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = glow;
+      context.beginPath();
+      context.arc(g.x, g.y, 120, 0, Math.PI * 2);
+      context.fill();
+      // Rotating outer ring.
+      context.save();
+      context.translate(g.x, g.y);
+      context.rotate(state.time * 0.15);
+      context.strokeStyle = 'rgba(200,180,140,0.6)';
+      context.lineWidth = 3;
+      context.beginPath();
+      for (let i = 0; i < 6; i += 1) {
+        const a = (i / 6) * Math.PI * 2;
+        const hx = Math.cos(a) * 64;
+        const hy = Math.sin(a) * 64;
+        if (i === 0) context.moveTo(hx, hy);
+        else context.lineTo(hx, hy);
+      }
+      context.closePath();
+      context.stroke();
+      context.restore();
+      // Hexagonal war-hull with gold trim.
+      context.save();
+      context.translate(g.x, g.y);
+      context.fillStyle = '#3a3a46';
+      context.beginPath();
+      for (let i = 0; i < 6; i += 1) {
+        const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+        const hx = Math.cos(a) * 52;
+        const hy = Math.sin(a) * 52;
+        if (i === 0) context.moveTo(hx, hy);
+        else context.lineTo(hx, hy);
+      }
+      context.closePath();
+      context.fill();
+      context.strokeStyle = PALETTE.accent;
+      context.lineWidth = 2;
+      context.stroke();
+      // Gun barrels.
+      context.strokeStyle = '#8a8a9a';
+      context.lineWidth = 4;
+      for (const ba of [-0.5, 0.5, Math.PI]) {
+        context.beginPath();
+        context.moveTo(Math.cos(ba) * 40, Math.sin(ba) * 40);
+        context.lineTo(Math.cos(ba) * 66, Math.sin(ba) * 66);
+        context.stroke();
+      }
+      // The exposed core: burning gold while open, sullen red while closed.
+      const coreR = g.coreExposed ? 17 + Math.sin(state.time * 9) * 3 : 13;
+      const coreGlow = context.createRadialGradient(0, 0, 2, 0, 0, coreR + 16);
+      coreGlow.addColorStop(0, g.coreExposed ? 'rgba(255,190,80,0.95)' : 'rgba(255,70,50,0.55)');
+      coreGlow.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = coreGlow;
+      context.beginPath();
+      context.arc(0, 0, coreR + 16, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = g.coreExposed ? '#ffd27f' : '#a03028';
+      context.beginPath();
+      context.arc(0, 0, coreR, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = '#fff3c4';
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.arc(0, 0, coreR, 0, Math.PI * 2);
+      context.stroke();
+      context.restore();
+    } else {
+      // Pirate ambush: the captain's raider, circled by two escorts.
+      const cx = g.x;
+      const cy = g.y;
+      for (let i = 0; i < 2; i += 1) {
+        const a = state.time * 0.3 + i * Math.PI;
+        const ex = cx + Math.cos(a) * 72;
+        const ey = cy + Math.sin(a) * 72 * 0.8;
+        context.save();
+        context.translate(ex, ey);
+        context.rotate(a + Math.PI / 2);
+        context.fillStyle = '#5a2028';
+        context.beginPath();
+        context.moveTo(16, 0);
+        context.lineTo(-11, -8);
+        context.lineTo(-7, 0);
+        context.lineTo(-11, 8);
+        context.closePath();
+        context.fill();
+        context.fillStyle = '#e8b64c';
+        context.beginPath();
+        context.arc(2, 0, 2.5, 0, Math.PI * 2);
+        context.fill();
+        context.restore();
+      }
+      context.save();
+      context.translate(cx, cy);
+      context.rotate(Math.sin(state.time * 0.4) * 0.15);
+      const cg = context.createRadialGradient(0, 0, 4, 0, 0, 60);
+      cg.addColorStop(0, rgba('#ff5a5a', dormant ? 0.05 : 0.25 * pulse));
+      cg.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = cg;
+      context.beginPath();
+      context.arc(0, 0, 60, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#6e2430';
+      context.beginPath();
+      context.moveTo(36, 0);
+      context.lineTo(-19, -19);
+      context.lineTo(-30, -7);
+      context.lineTo(-30, 7);
+      context.lineTo(-19, 19);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = '#e8b64c';
+      context.lineWidth = 2;
+      context.stroke();
+      context.fillStyle = '#ffd27f';
+      context.beginPath();
+      context.arc(8, 0, 7, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+    }
+    context.restore();
+    // Annotations over everything: name above, core pips and the exposed-core
+    // call stacked clear of the construct (above it when it sits low).
+    const low = g.y + 82 > 498;
+    const labelColor = g.kind === 'guardian' ? '#ffb347' : '#ff8a8a';
+    text(g.name.toUpperCase(), g.x, low ? g.y - 118 : g.y - 82, 14, labelColor, 'center', 'bold');
+    const pipY = low ? g.y - 96 : g.y + 82;
+    for (let i = 0; i < GUARDIAN.hp; i += 1) {
+      const filled = i < g.hp;
+      context.fillStyle = filled ? (g.kind === 'guardian' ? '#ffb347' : '#ff5a5a') : 'rgba(255,179,71,0.2)';
+      context.save();
+      context.translate(g.x - 22 + i * 22, pipY);
+      context.rotate(Math.PI / 4);
+      context.fillRect(-6, -6, 12, 12);
+      context.restore();
+    }
+    if (g.coreExposed) text('CORE EXPOSED — STRIKE NOW', g.x, low ? g.y - 74 : g.y + 102, 13, '#ffd27f', 'center', 'bold');
+    if (dormant) {
+      text('DORMANT — repair above 60 hull to re-engage', g.x, low ? g.y - 74 : g.y + 102, 12, PALETTE.muted, 'center', 'bold');
+    }
+    // Volley projectiles: burning orbs with trails.
+    for (const p of g.volley) {
+      const pg = context.createRadialGradient(p.x, p.y, 1, p.x, p.y, 14);
+      pg.addColorStop(0, 'rgba(255,220,140,0.95)');
+      pg.addColorStop(0.4, 'rgba(255,120,40,0.7)');
+      pg.addColorStop(1, 'rgba(255,80,20,0)');
+      context.fillStyle = pg;
+      context.beginPath();
+      context.arc(p.x, p.y, 14, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#fff3c4';
+      context.beginPath();
+      context.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+      context.fill();
+    }
+    // Mines, while the evade run is on.
+    if (g.phase === 'evade') {
+      for (const m of g.mines) {
+        const blink = Math.sin(state.time * 5 + m.x) > 0;
+        context.save();
+        context.translate(m.x, m.y);
+        context.rotate(state.time * 0.6 + m.y);
+        context.strokeStyle = blink ? '#ff5a5a' : 'rgba(255,90,90,0.5)';
+        context.lineWidth = 2;
+        for (let i = 0; i < 4; i += 1) {
+          const a = (i / 4) * Math.PI;
+          context.beginPath();
+          context.moveTo(Math.cos(a) * -8, Math.sin(a) * -8);
+          context.lineTo(Math.cos(a) * 8, Math.sin(a) * 8);
+          context.stroke();
+        }
+        context.fillStyle = '#3a2a2e';
+        context.beginPath();
+        context.arc(0, 0, 7, 0, Math.PI * 2);
+        context.fill();
+        context.fillStyle = blink ? '#ff5a5a' : 'rgba(255,90,90,0.4)';
+        context.beginPath();
+        context.arc(0, 0, 2.5, 0, Math.PI * 2);
+        context.fill();
+        context.restore();
+      }
+      text(`ESCAPE — ${Math.ceil(g.evadeT)}s — THREAD THE MINES`, 480, 100, 15, '#ff8a8a', 'center', 'bold');
+    }
+  }
+
+  /** Planet-surface landing panorama: horizon, landed Astraea, officer cut-in. */
+  function drawSurface(state) {
+    const s = state.surface;
+    const planet = s.planet;
+    const type = PLANET_TYPES[planet.type] || PLANET_TYPES.barren;
+    const ev = state.event;
+    const crew = ev ? crewById(ev.speaker) : CREW[0];
+    const rng = createRandom(planet.surfaceSeed || 1);
+    // Sky in the planet's palette.
+    const sky = context.createLinearGradient(0, 0, 0, FIELD.height);
+    sky.addColorStop(0, mix(type.color, '#0a0a18', 0.2));
+    sky.addColorStop(0.55, mix(type.color, '#141428', 0.5));
+    sky.addColorStop(1, '#0a0a18');
+    context.fillStyle = sky;
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    // Sun and faint high stars.
+    const sunX = 740;
+    const sunY = 92;
+    const sg = context.createRadialGradient(sunX, sunY, 4, sunX, sunY, 70);
+    sg.addColorStop(0, '#fff8e0');
+    sg.addColorStop(0.4, mix(type.color, '#ffffff', 0.55));
+    sg.addColorStop(1, 'rgba(0,0,0,0)');
+    context.fillStyle = sg;
+    context.beginPath();
+    context.arc(sunX, sunY, 70, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = 'rgba(255,255,255,0.75)';
+    for (let i = 0; i < 24; i += 1) {
+      const sx = rng() * FIELD.width;
+      const sy = rng() * 150;
+      context.globalAlpha = 0.25 + rng() * 0.4;
+      context.fillRect(sx, sy, 1.4, 1.4);
+    }
+    context.globalAlpha = 1;
+    // Layered horizon ridges, seeded per planet.
+    function ridge(baseY, amp, color, phase) {
+      context.fillStyle = color;
+      context.beginPath();
+      context.moveTo(0, FIELD.height);
+      for (let x = 0; x <= FIELD.width; x += 16) {
+        const y = baseY + Math.sin(x * 0.011 + phase) * amp + Math.sin(x * 0.027 + phase * 2) * amp * 0.45;
+        context.lineTo(x, y);
+      }
+      context.lineTo(FIELD.width, FIELD.height);
+      context.closePath();
+      context.fill();
+    }
+    ridge(330, 26, mix(type.color, '#000000', 0.62), 1.3);
+    ridge(392, 20, mix(type.color, '#000000', 0.42), 4.1);
+    ridge(448, 14, mix(type.color, '#000000', 0.18), 2.6);
+    // Ground texture: pebbles and crystals in the planet palette.
+    for (let i = 0; i < 40; i += 1) {
+      const gx = rng() * FIELD.width;
+      const gy = 452 + rng() * 80;
+      context.fillStyle = rng() < 0.3 ? rgba(type.color, 0.7) : 'rgba(0,0,0,0.3)';
+      context.beginPath();
+      context.arc(gx, gy, 1.5 + rng() * 3, 0, Math.PI * 2);
+      context.fill();
+    }
+    // A few crystal spires catching the sun.
+    for (let i = 0; i < 5; i += 1) {
+      const cx = 90 + rng() * 780;
+      const ch = 18 + rng() * 26;
+      context.fillStyle = rgba(mix(type.color, '#ffffff', 0.35), 0.85);
+      context.beginPath();
+      context.moveTo(cx - 7, 470);
+      context.lineTo(cx, 470 - ch);
+      context.lineTo(cx + 7, 470);
+      context.closePath();
+      context.fill();
+    }
+    // The Astraea, landed on the near ridge, ramp down.
+    const groundY = 448 + Math.sin(480 * 0.011 + 2.6) * 14 + Math.sin(480 * 0.027 + 5.2) * 14 * 0.45;
+    context.save();
+    context.translate(480, groundY);
+    context.strokeStyle = '#8fa3bd';
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(-10, -26);
+    context.lineTo(-16, 0);
+    context.moveTo(10, -26);
+    context.lineTo(16, 0);
+    context.stroke();
+    context.restore();
+    drawShip(480, groundY - 30, 0, false, 2.4, state.time);
+    // Officer cut-in with the landing line.
+    context.fillStyle = '#000000';
+    context.fillRect(0, 0, FIELD.width, 34);
+    context.fillRect(0, FIELD.height - 34, FIELD.width, 34);
+    drawPortrait(crew, 748, 96, 150);
+    context.fillStyle = 'rgba(10,14,26,0.85)';
+    context.fillRect(748, 246, 150, 20);
+    text(crew.name, 823, 260, 11, crew.trim, 'center');
+    text(`TOUCHDOWN — ${planet.name}`, 480, 62, 24, PALETTE.accent, 'center', 'bold');
+    const line = (ev && ev.quote) || crew.quote;
+    const words = line.split(' ');
+    let lline = '';
+    let ly = 92;
+    const llines = [];
+    for (const w of words) {
+      if ((lline + ' ' + w).trim().length > 52) {
+        llines.push(lline.trim());
+        lline = w;
+      } else lline += ' ' + w;
+    }
+    if (lline.trim()) llines.push(lline.trim());
+    for (const l of llines.slice(0, 2)) {
+      text(`"${l}${l === llines[llines.length - 1] ? '"' : ''}`, 480, ly, 15, crew.trim, 'center');
+      ly += 20;
+    }
+    drawBanner(state);
+    button(380, 464, 200, 36, 'Touchdown — Continue', true, 'surface');
+  }
+
+  /** A bond scene: two portraits and their lines, letterboxed. */
+  function drawBondEvent(state) {
+    const ev = state.event;
+    starfield(state, 'void');
+    drawHud(state);
+    context.fillStyle = '#000000';
+    context.fillRect(0, 0, FIELD.width, 34);
+    context.fillRect(0, FIELD.height - 34, FIELD.width, 34);
+    text(ev.title, 480, 66, 24, '#f2a0c8', 'center', 'bold');
+    const left = crewById(ev.pair[0]);
+    const right = crewById(ev.pair[1]);
+    drawPortrait(left, 240, 92, 130);
+    drawPortrait(right, 590, 92, 130);
+    text(left.name, 305, 240, 13, PALETTE.text, 'center');
+    text(left.role, 305, 258, 12, left.trim, 'center');
+    text(right.name, 655, 240, 13, PALETTE.text, 'center');
+    text(right.role, 655, 258, 12, right.trim, 'center');
+    let y = 292;
+    for (const line of ev.lines) {
+      const who = crewById(line.who);
+      const words = line.text.split(' ');
+      let lline = '';
+      const llines = [];
+      for (const w of words) {
+        if ((lline + ' ' + w).trim().length > 74) {
+          llines.push(lline.trim());
+          lline = w;
+        } else lline += ' ' + w;
+      }
+      if (lline.trim()) llines.push(lline.trim());
+      for (const l of llines) {
+        text(`${who.name.split(' ').slice(-1)[0]}: ${l}`, 120, y, 14, who.trim, 'left');
+        y += 20;
+      }
+      y += 4;
+    }
+    if (ev.result) {
+      text(ev.result, 480, y + 8, 13, PALETTE.good, 'center');
+      button(380, 470, 200, 36, 'Continue', true, 'continue');
+    } else {
+      button(380, 470, 200, 36, 'Continue', true, 'option:0');
+    }
+  }
+
   function drawFlight(state) {
     const sys = state.sector.systems[state.systemIndex];
     const theme = SYSTEM_THEMES[sys.theme] || SYSTEM_THEMES.void;
@@ -1067,6 +1506,45 @@ export function createRenderer(canvas) {
       context.lineTo(480 + Math.cos(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4), 270 + Math.sin(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4));
       context.stroke();
     }
+    // Ambient density: drifting debris shards and distant traffic on slow lanes.
+    const dressing = fieldDressing(state.sector.seed || 1, sys.index);
+    for (let i = 0; i < dressing.debris.length; i += 1) {
+      const d = dressing.debris[i];
+      const dx = d.x + Math.sin(state.time * 0.05 * d.drift + d.phase) * 10;
+      const dy = d.y + Math.cos(state.time * 0.04 * d.drift + d.phase) * 8;
+      context.save();
+      context.translate(dx, dy);
+      context.rotate(d.rot + state.time * 0.02 * d.drift);
+      context.globalAlpha = d.shade;
+      context.fillStyle = '#9aa5b5';
+      context.fillRect(-d.r, -d.r * 0.6, d.r * 2, d.r * 1.2);
+      context.restore();
+    }
+    context.globalAlpha = 1;
+    for (const t of dressing.traffic) {
+      let tx = (t.x0 + state.time * t.speed) % 1100;
+      if (tx < 0) tx += 1100;
+      tx -= 70;
+      context.save();
+      context.globalAlpha = 0.5;
+      context.translate(tx, t.y);
+      context.rotate(t.speed > 0 ? 0 : Math.PI);
+      context.scale(t.scale, t.scale);
+      context.fillStyle = '#7e8ba0';
+      context.beginPath();
+      context.moveTo(20, 0);
+      context.lineTo(-12, -8);
+      context.lineTo(-16, 0);
+      context.lineTo(-12, 8);
+      context.closePath();
+      context.fill();
+      context.fillStyle = 'rgba(255,200,90,0.8)';
+      context.beginPath();
+      context.arc(-16, 0, 2, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+    }
+    context.globalAlpha = 1;
     // Slingshot ring: dashed charge circle around the star.
     context.save();
     context.setLineDash([6, 8]);
@@ -1118,6 +1596,30 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.arc(sx + 20, sy - 14, 2.5, 0, Math.PI * 2);
       context.fill();
+      // Docked shuttles and extra running lights on the ring.
+      drawShip(sx - 44, sy + 30, 0.5, false, 0.5, state.time);
+      drawShip(sx + 44, sy + 30, -0.5, false, 0.5, state.time);
+      for (let i = 0; i < 3; i += 1) {
+        const la = (i / 3) * Math.PI * 2 + state.time * 0.2;
+        context.fillStyle = Math.sin(state.time * 4 + i * 2) > 0 ? '#ffd27f' : 'rgba(255,210,127,0.2)';
+        context.beginPath();
+        context.arc(sx + Math.cos(la) * 20, sy + Math.sin(la) * 20, 2, 0, Math.PI * 2);
+        context.fill();
+      }
+      // Approach lane: a dashed guide while the ship closes in.
+      const sd = state.stationDistance();
+      if (sd <= 260) {
+        context.save();
+        context.setLineDash([8, 8]);
+        context.strokeStyle = 'rgba(127,212,138,0.55)';
+        context.lineWidth = 1.5;
+        context.beginPath();
+        context.moveTo(state.ship.x, state.ship.y);
+        context.lineTo(sx, sy);
+        context.stroke();
+        context.restore();
+        text('APPROACH LANE', (state.ship.x + sx) / 2, (state.ship.y + sy) / 2 - 10, 11, PALETTE.good, 'center', 'bold');
+      }
       text('ASTRAEA STATION', sx, sy - 34, 11, PALETTE.text, 'center', 'bold');
       if (state.stationDistance() <= 90) {
         text('Press B to dock', sx, sy + 40, 13, PALETTE.accent, 'center', 'bold');
@@ -1200,6 +1702,8 @@ export function createRenderer(canvas) {
       else if (planet.anomaly && scanned) text(`Anomaly: ${planet.anomaly}`, pos.x, Math.min(528, pos.y + planet.radius + 16), 11, PALETTE.muted, 'center');
       else if (!scanned) text('Unscanned', pos.x, Math.min(528, pos.y + planet.radius + 16), 11, PALETTE.muted, 'center');
     }
+    // The Ark Guardian encounter, when it is live in this system.
+    drawGuardian(state);
     // Scan pulse rings.
     if (state.fx.scanPulse) {
       const p = state.fx.scanPulse;
@@ -1278,7 +1782,7 @@ export function createRenderer(canvas) {
     starfield(state, 'void');
     drawHud(state);
     text('DISCOVERY CODEX', 480, 70, 26, PALETTE.text, 'center', 'bold');
-    text(`${state.codex.length} entries logged — every world, anomaly and note the Corps has recorded.`, 480, 96, 14, PALETTE.muted, 'center');
+    text(`${state.codex.length} entries logged — every world, anomaly and note the Corps has recorded. Bonds forged: ${state.bonds.length} of 10.`, 480, 96, 14, PALETTE.muted, 'center');
     const entries = state.codex;
     const perCol = 12;
     for (let i = 0; i < Math.min(entries.length, 24); i += 1) {
@@ -1287,7 +1791,7 @@ export function createRenderer(canvas) {
       const row = i % perCol;
       const x = 40 + col * 470;
       const y = 120 + row * 32;
-      const color = e.kind === 'beacon' ? PALETTE.accent : e.kind === 'anomaly' ? PALETTE.data : e.kind === 'planet' ? PALETTE.good : e.kind === 'derelict' ? '#b48fe8' : PALETTE.muted;
+      const color = e.kind === 'beacon' ? PALETTE.accent : e.kind === 'anomaly' ? PALETTE.data : e.kind === 'planet' ? PALETTE.good : e.kind === 'derelict' ? '#b48fe8' : e.kind === 'guardian' ? '#ffb347' : e.kind === 'bond' ? '#f2a0c8' : PALETTE.muted;
       text(`[${e.kind.toUpperCase()}]`, x, y, 12, color, 'left', 'bold');
       text(e.name, x + 82, y, 13, PALETTE.text, 'left', 'bold');
       text(e.detail, x + 82, y + 14, 11, PALETTE.muted, 'left');
@@ -1297,8 +1801,18 @@ export function createRenderer(canvas) {
   }
 
   function drawEvent(state) {
-    starfield(state, 'void');
     const ev = state.event;
+    // A bond scene plays as its own dialogue cut-in.
+    if (ev && ev.bond) {
+      drawBondEvent(state);
+      return;
+    }
+    // The surface panorama plays first; the event choices wait behind it.
+    if (state.surface && state.surface.t > 0) {
+      drawSurface(state);
+      return;
+    }
+    starfield(state, 'void');
     drawHud(state);
     panel(40, 90, 880, 360);
     const crew = crewById(ev.speaker);
@@ -1435,6 +1949,8 @@ export function createRenderer(canvas) {
     if (score.assistPoints > 0) rows.push(['Gravity assists', `${state.stats.assists} × 10`, score.assistPoints]);
     if (score.cachePoints > 0) rows.push(['Storm caches', `${state.stats.caches} × 15`, score.cachePoints]);
     if (score.derelictPoints > 0) rows.push(['Derelicts boarded', `${state.stats.derelicts} × 20`, score.derelictPoints]);
+    if (score.guardianPoints > 0) rows.push(['Guardian encounter', `${state.stats.guardians} × 150`, score.guardianPoints]);
+    if (score.bondPoints > 0) rows.push(['Bonds forged', `${state.bonds.length} × 10`, score.bondPoints]);
     if (win) rows.push(['Expedition bonus', '', score.winBonus]);
     // Bottom-anchor the rows so the footer block never moves.
     let y = 168 + (8 - rows.length) * 11;

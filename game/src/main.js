@@ -161,6 +161,11 @@ function runGame() {
       game.closeEvent();
       return;
     }
+    if (action === 'surface') {
+      audio.click();
+      if (state.surface) state.surface.t = 0;
+      return;
+    }
     if (action === 'board') {
       const res = game.boardDerelict();
       if (res.ok) audio.land();
@@ -207,6 +212,11 @@ function runGame() {
       return;
     }
     if (state.screen === SCREEN_EVENT) {
+      // The surface panorama plays first; any confirm dismisses it.
+      if (state.surface && state.surface.t > 0) {
+        if (actions & ACTION_CONFIRM) state.surface.t = 0;
+        return;
+      }
       if (state.event && !state.event.result) {
         if (digit >= 1 && digit <= state.event.options.length) {
           handleAction(`option:${digit - 1}`);
@@ -266,6 +276,8 @@ function runGame() {
       audio.engine(false);
       game.tickFx(STEP);
       if (state.messageT > 0) state.messageT = Math.max(0, state.messageT - STEP);
+      // The surface panorama fades on its own after a couple of seconds.
+      if (state.surface && state.surface.t > 0) state.surface.t = Math.max(0, state.surface.t - STEP);
     }
     // The starfield drifts even on menus.
     state.time += state.screen === SCREEN_FLIGHT ? 0 : STEP;

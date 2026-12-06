@@ -3,8 +3,9 @@
 // fixed step and returns what happened as bit flags, so the caller can react without the
 // world knowing about screens or sound.
 import {
-  BEACONS_NEEDED, CREW, DERELICT, ECONOMY, PLANET_TYPES, SHIP, SLINGSHOT, STARDATE_MAX, STORM, UPGRADES,
+  BEACONS_NEEDED, BOND_POINTS, CREW, DERELICT, ECONOMY, GUARDIAN, PLANET_TYPES, SHIP, SLINGSHOT, STARDATE_MAX, STORM, UPGRADES,
 } from './config.js';
+import { BOND_SCENES } from './bonds.js';
 import { createRandom, int, pick } from './random.js';
 import { derelictPosition, generateSector, planetPosition, stormPosition } from './sector.js';
 
@@ -66,6 +67,7 @@ function buildDerelictEvent(game, derelict) {
             game.state.data += 10;
             game.addCodex('derelict', 'Rescued Survivor', `Recovered ${survivor}; their charts fill a gap in the sector map.`);
             game.setBanner('SURVIVOR RESCUED');
+            game.queueBond('derelict');
             return `Inside the dark hull: ${survivor}. Their charts are worth +10 survey data — and a story the Corps will retell.`;
           }
           game.state.hull = Math.max(0, game.state.hull - 12);
@@ -123,6 +125,8 @@ function buildEvent(game, planet) {
             game.state.fuel = Math.max(0, game.state.fuel - 5);
             game.state.data += 60;
             game.addCodex('beacon', 'Lost Ark Beacon', `Recovered from ${planet.name}. ${game.state.beacons} of ${BEACONS_NEEDED} secured.`);
+            if (game.state.beacons === 1) game.queueBond('beacon');
+            if (game.state.beacons === 2 && !game.state.guardian && !game.state.guardianDone) game.state.guardianPending = true;
             game.setBanner('LOST ARK BEACON SECURED');
             return `Beacon secured. ${game.state.beacons} of ${BEACONS_NEEDED} Lost Arks recovered. The Astraea hums with new purpose.`;
           },
@@ -261,8 +265,18 @@ export function createGame(seed) {
     log: ['Expedition launched from Astraea Station. Chart the sector. Find the three Lost Arks.'],
     event: null,
     result: null,
+    // The Ark Guardian climax: null until the second beacon wakes it, then the
+    // encounter object (see triggerGuardian). guardianDone marks a victory.
+    guardian: null,
+    guardianPending: false,
+    guardianDone: false,
+    // Crew bond scenes: unlocked scene ids, and the scene queued to play next.
+    bonds: [],
+    bondPending: null,
+    // Planet-surface landing moment: { planet, t } while the panorama is up.
+    surface: null,
     invulnerable: 0,
-    stats: { scans: 0, landings: 0, warps: 0, soldData: 0, earned: 0, assists: 0, caches: 0, derelicts: 0, abilitiesUsed: 0 },
+    stats: { scans: 0, landings: 0, warps: 0, soldData: 0, earned: 0, assists: 0, caches: 0, derelicts: 0, abilitiesUsed: 0, guardians: 0 },
     selectedSystem: 0,
     message: '',
     messageT: 0,
@@ -302,6 +316,302 @@ export function createGame(seed) {
     }
   };
 
+  // --- Crew bond scenes ------------------------------------------------------
+  /** Queue the first unplayed scene for `trigger`, if none is already queued. */
+  game.queueBond = function queueBond(trigger) {
+    if (state.bondPending) return;
+    const scene = BOND_SCENES.find((s) => s.trigger === trigger && !state.bonds.includes(s.id));
+    if (scene) state.bondPending = scene.id;
+  };
+
+  /** Open a bond scene as a dialogue event (two portraits, lines, one Continue). */
+  game.openBond = function openBond(sceneId) {
+    const scene = BOND_SCENES.find((s) => s.id === sceneId);
+    if (!scene) return;
+    const pairNames = scene.pair.map((id) => (CREW.find((c) => c.id === id) || {}).name || id);
+    state.event = {
+      bond: true,
+      bondId: scene.id,
+      title: scene.title,
+      pair: scene.pair,
+      lines: scene.lines,
+      speaker: scene.pair[0],
+      quote: '',
+      text: '',
+      planetId: null,
+      planetName: '',
+      planetType: null,
+      result: null,
+      options: [
+        {
+          label: 'Continue',
+          detail: 'The crew returns to their stations.',
+          apply() {
+            state.bonds.push(scene.id);
+            game.addCodex('bond', scene.title, `${pairNames.join(' & ')} — a quiet moment between duties.`);
+            game.setBanner(`BOND FORGED — ${scene.title.toUpperCase()}`);
+            return `A quiet moment between ${pairNames.join(' and ')}. The crew feels a little more like family.`;
+          },
+        },
+      ],
+    };
+    state.fx.cutIn = scene.pair[0];
+    state.fx.cutInT = 1.2;
+    state.prevScreen = SCREEN_FLIGHT;
+    state.screen = SCREEN_EVENT;
+  };
+
+  // --- The Ark Guardian ------------------------------------------------------
+  /** Wake the encounter: a Guardian construct, or on alternate seeds a pirate ambush. */
+  game.triggerGuardian = function triggerGuardian() {
+    if (state.guardian) return;
+    const kind = game.rng() < 0.5 ? 'guardian' : 'pirates';
+    const pirate = pick(game.rng, ['Captain Vex Marrow', 'Captain Rook Halcyon', 'The Widow Kestrel']);
+    const angle = game.rng() * Math.PI * 2;
+    let gx = clamp(480 + Math.cos(angle) * 250, 140, 820);
+    let gy = clamp(270 + Math.sin(angle) * 250 * 0.82, 110, 430);
+    // Stage the encounter clear of the centre banner and the cut-in corner:
+    // lower half, off-centre, so the fight reads against open space.
+    if (gy < 300) gy = 560 - gy;
+    gy = clamp(gy, 320, 440);
+    if (gx > 300 && gx < 660) gx = gx < 480 ? 250 : 710;
+    gx = clamp(gx, 140, 820);
+    state.guardian = {
+      kind,
+      name: kind === 'guardian' ? 'The Ark Guardian' : pirate,
+      codexName: kind === 'guardian' ? 'The Ark Guardian' : `Pirate Ambush — ${pirate}`,
+      systemIndex: state.systemIndex,
+      x: gx,
+      y: gy,
+      phase: 'choice',
+      hp: GUARDIAN.hp,
+      volleyT: 1.5,
+      coreExposed: false,
+      coreT: 0,
+      strikeT: 0,
+      volley: [],
+      evadeT: 0,
+      mines: [],
+    };
+    game.openGuardianChoice();
+  };
+
+  /** The fight-or-evade choice event, staged with letterbox and officer cut-ins. */
+  game.openGuardianChoice = function openGuardianChoice() {
+    const g = state.guardian;
+    if (!g) return;
+    const isGuardian = g.kind === 'guardian';
+    state.event = {
+      guardianChoice: true,
+      title: isGuardian ? 'THE ARK GUARDIAN' : 'PIRATE AMBUSH',
+      speaker: 'aurora',
+      quote: isGuardian
+        ? 'All hands — that is no wreck. That is a war-construct, and it has noticed us.'
+        : 'Three raider signatures, Captain. They want the beacon — and they are not asking nicely.',
+      text: isGuardian
+        ? 'Something vast stirs in the dark between the stars — a derelict war-construct older than the Corps, its core burning gold. The Ark Guardian wakes, and it stands between the Astraea and the way home. Navigator Kurosawa is already plotting firing solutions; Chief Okafor is holding the engines together with a prayer.'
+        : `A pirate ambush fleet led by ${g.name} blooms on the scope, guns hot, broadcasting one demand: hand over the beacon. The Astraea is outgunned — but outflown is another matter. Selene has a minefield on the charts; Mira has the engines screaming.`,
+      planetId: null,
+      planetName: '',
+      planetType: null,
+      result: null,
+      options: [
+        {
+          label: 'FIGHT — strike the exposed core',
+          detail: `Real hull damage. Win: +${GUARDIAN.fightRewardData} data, +${GUARDIAN.fightRewardCredits} credits.`,
+          apply() {
+            g.phase = 'fight';
+            g.volleyT = 1.2;
+            game.setBanner(isGuardian ? 'FIGHT — STRIKE THE CORE BETWEEN VOLLEYS' : 'FIGHT — BREAK THE AMBUSH');
+            game.say('Battle stations! Strike the core when it opens — and mind the volleys!');
+            return 'The crew takes battle stations. The Guardian opens fire — strike its core between volleys!';
+          },
+        },
+        {
+          label: 'EVADE — thread the minefield and run',
+          detail: `Lose ${GUARDIAN.evadeDataCost} data now. Fly clean and the hull stays whole.`,
+          apply() {
+            g.phase = 'evade';
+            g.evadeT = GUARDIAN.evadeTime;
+            state.data = Math.max(0, state.data - GUARDIAN.evadeDataCost);
+            g.mines = [];
+            for (let i = 0; i < GUARDIAN.evadeMines; i += 1) {
+              // Never spawn a mine on top of the ship: keep a fair berth.
+              let mx = 0;
+              let my = 0;
+              for (let tries = 0; tries < 12; tries += 1) {
+                mx = 100 + game.rng() * 760;
+                my = 90 + game.rng() * 360;
+                if (dist(mx, my, state.ship.x, state.ship.y) > 140) break;
+              }
+              g.mines.push({
+                x: mx,
+                y: my,
+                vx: (game.rng() - 0.5) * 14,
+                vy: (game.rng() - 0.5) * 14,
+              });
+            }
+            game.setBanner('EVADE — THREAD THE MINEFIELD');
+            game.say('Full burn! Thread the mines, keep the hull whole, and do not look back!');
+            return `The Astraea dumps ${GUARDIAN.evadeDataCost} survey data as a decoy burst and dives for the minefield. Run clean — the hull stays whole.`;
+          },
+        },
+      ],
+    };
+    state.fx.cutIn = 'aurora';
+    state.fx.cutInT = 2;
+    state.prevScreen = SCREEN_FLIGHT;
+    state.screen = SCREEN_EVENT;
+    game.setBanner(isGuardian ? 'THE ARK GUARDIAN AWAKENS' : 'PIRATE AMBUSH!', 3);
+  };
+
+  /** Re-engage a dormant Guardian (warp-in with a repaired hull, or X up close). */
+  game.reengageGuardian = function reengageGuardian() {
+    const g = state.guardian;
+    if (!g || g.phase !== 'dormant') return { ok: false, message: 'No dormant Guardian here.' };
+    if (state.hull < GUARDIAN.reengageHull) {
+      return { ok: false, message: `The Guardian is dormant, but the Astraea is too battered to re-engage (needs ${GUARDIAN.reengageHull} hull).` };
+    }
+    g.phase = 'choice';
+    game.openGuardianChoice();
+    return { ok: true, message: 'The Guardian stirs again.' };
+  };
+
+  /** Victory: the haul, the codex entry, and the encounter is done for good. */
+  game.guardianVictory = function guardianVictory() {
+    const g = state.guardian;
+    const isGuardian = g && g.kind === 'guardian';
+    state.data += GUARDIAN.fightRewardData;
+    state.credits += GUARDIAN.fightRewardCredits;
+    state.stats.guardians += 1;
+    if (g) game.addCodex('guardian', g.codexName, isGuardian
+      ? 'An ancient war-construct guarding the Lost Arks. The Astraea struck its core between volleys and left it dark.'
+      : `A pirate ambush fleet broken in open flight. ${g.name} will think twice before demanding a beacon again.`);
+    state.guardian = null;
+    state.guardianDone = true;
+    game.setBanner(isGuardian ? 'ARK GUARDIAN DEFEATED' : 'AMBUSH BROKEN');
+    state.fx.cutIn = 'aurora';
+    state.fx.cutInT = 2;
+    game.say(`Victory! +${GUARDIAN.fightRewardData} survey data, +${GUARDIAN.fightRewardCredits} credits — and a story the Corps will retell.`);
+  };
+
+  /** Evade success: a smaller haul, no hull lost if flown cleanly. */
+  game.guardianEvaded = function guardianEvaded() {
+    const g = state.guardian;
+    state.data += GUARDIAN.evadeRewardData;
+    state.credits += GUARDIAN.evadeRewardCredits;
+    state.stats.guardians += 1;
+    if (g) game.addCodex('guardian', g.codexName, 'Outflown, not outfought — the Astraea threaded the minefield and left the encounter behind.');
+    state.guardian = null;
+    state.guardianDone = true;
+    game.setBanner('ESCAPED THE GUARDIAN');
+    state.fx.cutIn = 'selene';
+    state.fx.cutInT = 2;
+    game.say(`Clean escape! +${GUARDIAN.evadeRewardData} survey data, +${GUARDIAN.evadeRewardCredits} credits. The encounter is behind us.`);
+  };
+
+  /** Defeat in the encounter: heavy damage, the Guardian goes dormant — never a death spiral. */
+  game.guardianDormant = function guardianDormant() {
+    const g = state.guardian;
+    if (!g) return;
+    g.phase = 'dormant';
+    g.volley = [];
+    g.coreExposed = false;
+    game.setBanner('THE GUARDIAN GOES DORMANT');
+    game.say('The Astraea breaks away, hull screaming. The Guardian goes dormant — repair at Astraea Station, then return with hull above 60 to re-engage.');
+  };
+
+  /** One fixed step of the encounter, only while in the Guardian's system. */
+  game.updateGuardian = function updateGuardian(dt) {
+    const g = state.guardian;
+    if (!g || g.systemIndex !== state.systemIndex) return 0;
+    if (g.phase !== 'fight' && g.phase !== 'evade') return 0;
+    let events = 0;
+    const ship = state.ship;
+    if (g.phase === 'fight') {
+      // Patterned volleys, then the core opens between them.
+      g.volleyT -= dt;
+      if (g.volleyT <= 0 && !g.coreExposed) {
+        const count = GUARDIAN.volleySize + int(game.rng, 0, 1);
+        for (let i = 0; i < count; i += 1) {
+          const base = Math.atan2(ship.y - g.y, ship.x - g.x);
+          const spread = (game.rng() - 0.5) * 0.7;
+          const a = base + spread;
+          g.volley.push({ x: g.x, y: g.y, vx: Math.cos(a) * GUARDIAN.volleySpeed, vy: Math.sin(a) * GUARDIAN.volleySpeed, life: 4 });
+        }
+        g.volleyT = GUARDIAN.volleyEvery;
+        g.coreExposed = true;
+        g.coreT = GUARDIAN.coreExposedTime;
+        state.fx.cutIn = 'selene';
+        state.fx.cutInT = 1;
+      }
+      if (g.coreExposed) {
+        g.coreT -= dt;
+        if (g.coreT <= 0) g.coreExposed = false;
+        // Strike the exposed core by closing in with the ship.
+        if (dist(ship.x, ship.y, g.x, g.y) < GUARDIAN.strikeRange) {
+          g.strikeT += dt;
+          if (g.strikeT >= GUARDIAN.strikeEvery) {
+            g.strikeT = 0;
+            g.hp -= 1;
+            state.fx.shake = Math.max(state.fx.shake, 0.35);
+            game.setBanner(g.hp > 0 ? `CORE HIT — ${g.hp} REMAIN${g.hp === 1 ? 'S' : ''}` : 'CORE DESTROYED');
+            game.say(g.hp > 0 ? `Core strike lands! ${g.hp} core segment${g.hp === 1 ? '' : 's'} remain.` : 'The core shatters!');
+            if (g.hp <= 0) {
+              game.guardianVictory();
+              return events;
+            }
+          }
+        } else {
+          g.strikeT = 0;
+        }
+      }
+      // Volley projectiles fly, fade, and hurt on impact.
+      for (let i = g.volley.length - 1; i >= 0; i -= 1) {
+        const p = g.volley[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.life <= 0 || p.x < 0 || p.x > 960 || p.y < 0 || p.y > 540) {
+          g.volley.splice(i, 1);
+          continue;
+        }
+        if (dist(p.x, p.y, ship.x, ship.y) < 18 && state.invulnerable === 0) {
+          state.hull = Math.max(0, state.hull - GUARDIAN.volleyDamage);
+          state.invulnerable = 1;
+          state.fx.shake = 0.5;
+          events |= EVENT_HIT;
+          g.volley.splice(i, 1);
+          game.say(`Volley hit! -${GUARDIAN.volleyDamage} hull.`);
+        }
+      }
+      if (state.hull <= GUARDIAN.dormantHull) game.guardianDormant();
+    } else if (g.phase === 'evade') {
+      g.evadeT -= dt;
+      for (const m of g.mines) {
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        if (m.x < 30 || m.x > 930) m.vx = -m.vx;
+        if (m.y < 30 || m.y > 510) m.vy = -m.vy;
+      }
+      for (const m of g.mines) {
+        if (dist(m.x, m.y, ship.x, ship.y) < 22 && state.invulnerable === 0) {
+          state.hull = Math.max(0, state.hull - GUARDIAN.mineDamage);
+          state.invulnerable = 1;
+          state.fx.shake = 0.5;
+          events |= EVENT_HIT;
+          game.say(`Mine strike! -${GUARDIAN.mineDamage} hull.`);
+        }
+      }
+      if (g.evadeT <= 0) {
+        game.guardianEvaded();
+      } else if (state.hull <= GUARDIAN.dormantHull) {
+        game.guardianDormant();
+      }
+    }
+    return events;
+  };
+
   game.say = function say(text) {
     state.message = text;
     state.messageT = 3;
@@ -331,6 +641,8 @@ export function createGame(seed) {
     const assistPoints = state.stats.assists * 10;
     const cachePoints = state.stats.caches * 15;
     const derelictPoints = state.stats.derelicts * 20;
+    const guardianPoints = state.stats.guardians * GUARDIAN.scorePoints;
+    const bondPoints = state.bonds.length * BOND_POINTS;
     return {
       discoveries,
       discoveryPoints: discoveries * 25,
@@ -342,8 +654,10 @@ export function createGame(seed) {
       assistPoints,
       cachePoints,
       derelictPoints,
+      guardianPoints,
+      bondPoints,
       winBonus,
-      total: discoveries * 25 + state.beacons * 500 + state.data * 2 + state.credits + assistPoints + cachePoints + derelictPoints + winBonus,
+      total: discoveries * 25 + state.beacons * 500 + state.data * 2 + state.credits + assistPoints + cachePoints + derelictPoints + guardianPoints + bondPoints + winBonus,
     };
   };
 
@@ -405,6 +719,12 @@ export function createGame(seed) {
     state.screen = SCREEN_FLIGHT;
     const sys = game.currentSystem();
     game.say(`Warp complete: ${sys.name} system.${sys.isBeaconSystem ? ' Beacon signal detected here.' : ''}`);
+    // A dormant Guardian in this system stirs again once the hull is repaired.
+    if (state.guardian && state.guardian.phase === 'dormant' && state.guardian.systemIndex === index
+      && state.hull >= GUARDIAN.reengageHull) {
+      state.guardian.phase = 'choice';
+      game.openGuardianChoice();
+    }
     game.checkEnd();
     return { ok: true, message: `Warped to ${sys.name}.` };
   };
@@ -462,6 +782,9 @@ export function createGame(seed) {
 
   game.landPlanet = function landPlanet() {
     if (state.result) return { ok: false, message: 'Expedition over.' };
+    if (state.event && state.event.guardianChoice) {
+      return { ok: false, message: 'Answer the Guardian first — fight or evade.' };
+    }
     const near = game.nearestPlanet();
     if (!near || near.distance > ECONOMY.landRange + near.planet.radius) {
       return { ok: false, message: 'No planet close enough to land on. Fly closer.' };
@@ -475,6 +798,8 @@ export function createGame(seed) {
     state.stardate += ECONOMY.landingStardates;
     state.stats.landings += 1;
     state.event = buildEvent(game, planet);
+    // The surface panorama plays first; the event choices wait behind it.
+    state.surface = { planet, t: 2.2 };
     state.fx.cutIn = state.event.speaker;
     state.fx.cutInT = 1.2;
     state.prevScreen = SCREEN_FLIGHT;
@@ -504,6 +829,12 @@ export function createGame(seed) {
   /** Board the nearest derelict in range: opens its choice-driven event. */
   game.boardDerelict = function boardDerelict() {
     if (state.result) return { ok: false, message: 'Expedition over.' };
+    // A dormant Guardian up close can be re-engaged with the board key.
+    const g = state.guardian;
+    if (g && g.phase === 'dormant' && g.systemIndex === state.systemIndex
+      && dist(state.ship.x, state.ship.y, g.x, g.y) < 220) {
+      return game.reengageGuardian();
+    }
     const near = game.nearestDerelict();
     if (!near || near.distance > DERELICT.dockRange) {
       return { ok: false, message: 'No derelict in boarding range. Fly closer.' };
@@ -578,6 +909,11 @@ export function createGame(seed) {
     if (!ev || index < 0 || index >= ev.options.length) return { ok: false, message: 'No such choice.' };
     const outcome = ev.options[index].apply();
     ev.result = outcome;
+    // A quiet moment after an ordinary landing — never on a beacon landing,
+    // which has its own bond (first beacon) or the Guardian (second beacon).
+    if (ev.planetId && !state.beaconsRecovered.includes(ev.planetId) && !ev.bond && !ev.guardianChoice) {
+      game.queueBond('landing');
+    }
     game.say(outcome);
     game.checkEnd();
     return { ok: true, message: outcome, event: ev.planetId && state.beaconsRecovered.includes(ev.planetId) ? EVENT_BEACON : 0 };
@@ -585,6 +921,40 @@ export function createGame(seed) {
 
   game.closeEvent = function closeEvent() {
     state.event = null;
+    state.surface = null;
+    // Lift off clear of the planet: the lander was sitting on it, and the
+    // planet would otherwise keep clipping the ship while it drifts away.
+    const near = game.nearestPlanet();
+    if (near) {
+      const minD = near.planet.radius + SHIP.radius + 8;
+      if (near.distance < minD) {
+        let dx = state.ship.x - near.pos.x;
+        let dy = state.ship.y - near.pos.y;
+        if (Math.hypot(dx, dy) < 1) {
+          // Dead centre: lift off away from the star instead.
+          dx = near.pos.x - 480;
+          dy = near.pos.y - 270;
+        }
+        const len = Math.hypot(dx, dy) || 1;
+        state.ship.x = near.pos.x + (dx / len) * minD;
+        state.ship.y = near.pos.y + (dy / len) * minD;
+        state.ship.vx = 0;
+        state.ship.vy = 0;
+      }
+    }
+    // The second beacon wakes the Guardian; its choice comes first.
+    if (state.guardianPending) {
+      state.guardianPending = false;
+      if (!state.guardian) game.triggerGuardian();
+      else game.openGuardianChoice();
+      return;
+    }
+    if (state.bondPending) {
+      const id = state.bondPending;
+      state.bondPending = null;
+      game.openBond(id);
+      return;
+    }
     if (!state.result) state.screen = SCREEN_FLIGHT;
   };
 
@@ -739,6 +1109,7 @@ export function createGame(seed) {
           game.addCodex('anomaly', 'Ion Storm Core', `A calm eye inside an ion storm in the ${sys.name} system, rich with trapped transmissions.`);
           state.fx.cutIn = 'lyra';
           state.fx.cutInT = 1.2;
+          game.queueBond('storm');
           game.setBanner(`STORM CACHE SECURED +${STORM.cacheData} DATA`);
           game.say(`Storm core reached! A cache of trapped transmissions: +${STORM.cacheData} survey data.`);
         }
@@ -794,6 +1165,8 @@ export function createGame(seed) {
         game.say(`Clipped ${planet.name}: -8 hull.`);
       }
     }
+    // The Ark Guardian encounter, while it is active in this system.
+    events |= game.updateGuardian(dt);
     // Slow stardate burn while flying.
     if (Math.floor(state.time) !== Math.floor(state.time - dt)) {
       if (Math.floor(state.time) % 30 === 0) state.stardate += 1;
@@ -812,6 +1185,7 @@ export function createGame(seed) {
     if (game.stationDistance() > 90) return { ok: false, message: 'Fly closer to Astraea Station to dock.' };
     state.prevScreen = SCREEN_FLIGHT;
     state.screen = SCREEN_STATION;
+    game.queueBond('station');
     game.say('Docked at Astraea Station. The crew stretches; the quartermaster waves you in.');
     return { ok: true, message: 'Docked.' };
   };
@@ -830,6 +1204,13 @@ export function createGame(seed) {
   };
 
   game.backFromOverlay = function backFromOverlay() {
+    // A station bond scene plays as the crew undocks, if one is queued.
+    if (state.screen === SCREEN_STATION && state.bondPending) {
+      const id = state.bondPending;
+      state.bondPending = null;
+      game.openBond(id);
+      return;
+    }
     state.screen = state.prevScreen === SCREEN_EVENT ? SCREEN_FLIGHT : state.prevScreen;
     if (state.screen === SCREEN_EVENT) state.screen = SCREEN_FLIGHT;
   };

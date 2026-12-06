@@ -16,12 +16,17 @@ data for credits at the home station and buy upgrades for the ship. Recover
 the **3 Lost Ark beacons** at the sector's heart before the expedition timer
 runs out at stardate 90, or the expedition ends stranded.
 
-**v2 — the 2D art upgrade:** layered parallax starfields with nebula clouds
-and distant galaxies, textured planets (storm bands, craters, ice caps,
-terminator shading, atmosphere rims, rings and moons), a detailed multi-part
-Astraea with engine glow, trail particles and blinking nav lights, warp
-streaks, scan pulses, discovery banners, screen shake and portrait cut-ins —
-each system in its own rich palette (ember, ice, verdant, void).
+**v3 — the climax and the crew:** recover the second Lost Ark beacon and
+**the Ark Guardian** wakes — an ancient war-construct (or, on other seeds, a
+pirate ambush fleet led by a named captain) that must be fought or outflown:
+strike its exposed core between patterned volleys, or thread a minefield to
+escape. Between discoveries, the six officers share **bond scenes** — short
+two-officer dialogue cut-ins at landing sites, at the station and after major
+finds, recorded in the codex. Landings now open on a **planet-surface
+panorama** in the world's own palette, the Astraea down on alien ground, and
+every system flies denser: deeper parallax nebulae, drifting debris, distant
+traffic on slow lanes and a busier station approach. Losing the Guardian fight
+only sends it dormant — repair at the station and re-engage.
 
 **Signature gameplay:** skim a star to charge a **gravity slingshot** and ride
 the burst out for bonus survey data; dive **ion storms** for the rich caches
@@ -40,13 +45,16 @@ crew note you find is logged in the discovery codex.
 **What's in the game:** a seeded procedural sector (same seed, same sector —
 9 systems, 8 planet types, anomalies, resources, ion storms, derelict ships);
 real-time flight with thrust, drag, gravity and slingshot assists; planet
-scanning and landing events with three dialogue choices each; a
-fuel/hull/data/credits economy; a home-station shop with four upgrades (Ion
-Engine Mk.II, Deep Scanner Array, Aux Fuel Tanks, Ablative Shielding) at three
-levels each; six crew abilities on cooldowns; win (3 beacons) and lose (hull 0,
-fuel 0, or stardate limit) endings; a score from discoveries, data, beacons,
-assists, storm caches and derelicts; title, star map, flight, station, codex,
-event and results screens. All art is code-drawn on a 960×540 canvas, all
+scanning and landing events with three dialogue choices each, opening on a
+planet-surface panorama; a fuel/hull/data/credits economy; a home-station shop
+with four upgrades (Ion Engine Mk.II, Deep Scanner Array, Aux Fuel Tanks,
+Ablative Shielding) at three levels each; six crew abilities on cooldowns;
+the Ark Guardian climax after the second beacon (fight or evade, retry after
+repair) and ten crew bond scenes between the officers; win (3 beacons) and
+lose (hull 0, fuel 0, or stardate limit) endings; a score from discoveries,
+data, beacons, assists, storm caches, derelicts, the Guardian encounter and
+forged bonds; title, star map, flight, station, codex, event and results
+screens. All art is code-drawn on a 960×540 canvas, all
 sound is WebAudio synthesis, zero libraries, zero network requests,
 deterministic seeded RNG.
 
@@ -73,7 +81,10 @@ node test/mechanics.test.mjs
 88 headless mechanics checks: generation determinism, scanning, landing
 resolution, economy, warp rules, flight physics, slingshot assists, ion
 storms, derelict boarding, all six crew abilities, shot staging, win/lose
-paths and score.
+paths and score — plus the v3 checks: the Ark Guardian encounter (fight,
+evade, dormant-and-retry, determinism), all ten crew bond scenes, the
+planet-surface landing moment and the Guardian/bond score lines (125 checks
+in total).
 
 ---
 
