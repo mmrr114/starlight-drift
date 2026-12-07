@@ -361,18 +361,18 @@ function planetPos(game, planet) {
   check('ability: cooldown ticks down in flight', gCd.state.abilities.momo < 45 && gCd.state.abilities.momo > 30, `cooldown ${gCd.state.abilities.momo}`);
 }
 
-// --- 17. v3 shot staging: the play shot is the Guardian climax ----------------
+// --- 17. v4 shot staging: the play shot is the Nyx black hole ------------------
 {
   const playGame = createGame(1);
   const play = stageShot('play', playGame);
-  check('shot play v3: flight screen staged', play.screen === SCREEN_FLIGHT);
-  check('shot play v3: Guardian encounter active', playGame.state.guardian !== null && playGame.state.guardian.phase === 'fight', `phase ${playGame.state.guardian && playGame.state.guardian.phase}`);
-  check('shot play v3: a volley is in flight', playGame.state.guardian.volley.length > 0, `volley ${playGame.state.guardian.volley.length}`);
-  check('shot play v3: core exposed for the strike', playGame.state.guardian.coreExposed === true);
-  check('shot play v3: ship closed in on the Guardian', Math.hypot(playGame.state.ship.x - playGame.state.guardian.x, playGame.state.ship.y - playGame.state.guardian.y) < 220);
-  check('shot play v3: climax banner staged', playGame.state.fx.banner === 'THE ARK GUARDIAN' || playGame.state.fx.banner === 'PIRATE AMBUSH', `banner ${playGame.state.fx.banner}`);
-  check('shot play v3: officer cut-in staged', playGame.state.fx.cutIn === 'aurora');
-  check('shot play v3: expedition still alive', playGame.state.fuel > 0 && !playGame.state.result);
+  check('shot play v4: flight screen staged', play.screen === SCREEN_FLIGHT);
+  check('shot play v4: black hole system staged', playGame.state.systemIndex === 4 && playGame.currentSystem().showpiece === 'blackhole', `system ${playGame.state.systemIndex}`);
+  check('shot play v4: autopilot scanned a planet', playGame.state.stats.scans >= 1, `scans ${playGame.state.stats.scans}`);
+  check('shot play v4: scan pulse frozen mid-bloom', playGame.state.fx.scanPulse !== null && playGame.state.fx.scanPulse.t === 0.45, `pulse ${playGame.state.fx.scanPulse && playGame.state.fx.scanPulse.t}`);
+  check('shot play v4: discovery firework frozen mid-burst', playGame.state.fx.firework !== null && playGame.state.fx.firework.t === 0.5, `firework ${playGame.state.fx.firework && playGame.state.fx.firework.t}`);
+  check('shot play v4: showpiece banner staged', playGame.state.fx.banner === 'EVENT HORIZON — NYX BLACK HOLE', `banner ${playGame.state.fx.banner}`);
+  check('shot play v4: officer cut-in staged', playGame.state.fx.cutIn === 'ilya');
+  check('shot play v4: expedition still alive', playGame.state.fuel > 0 && !playGame.state.result);
 }
 
 // --- 18. The Ark Guardian -------------------------------------------------------

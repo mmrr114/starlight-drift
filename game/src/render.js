@@ -6,7 +6,7 @@
 // fully-covering dress uniforms. Clickable buttons are reported through `hotspots`.
 import { CREW, DERELICT, ECONOMY, FIELD, FONT, GUARDIAN, PALETTE, PLANET_TYPES, SLINGSHOT, STORM, SYSTEM_THEMES, UPGRADES } from './config.js';
 import { createRandom } from './random.js';
-import { derelictPosition, planetPosition, stormPosition } from './sector.js';
+import { derelictPosition, planetPosition, SHOWPIECE_LABELS, stormPosition } from './sector.js';
 import {
   SCREEN_CODEX, SCREEN_EVENT, SCREEN_FLIGHT, SCREEN_RESULTS, SCREEN_STARMAP, SCREEN_STATION, SCREEN_TITLE,
 } from './world.js';
@@ -179,6 +179,10 @@ export function createRenderer(canvas) {
     context.strokeStyle = PALETTE.panelEdge;
     context.lineWidth = 1;
     context.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    // Ornate gold inner trim, carried through HUD, codex, station and events.
+    context.strokeStyle = 'rgba(232,182,76,0.4)';
+    context.lineWidth = 1;
+    context.strokeRect(x + 3.5, y + 3.5, w - 7, h - 7);
   }
 
   function button(x, y, w, h, label, enabled, action) {
@@ -202,21 +206,24 @@ export function createRenderer(canvas) {
     const px = state.ship ? (state.ship.x - 480) * 0.03 : 0;
     const py = state.ship ? (state.ship.y - 270) * 0.03 : 0;
     // Nebula depth layers: far, mid, near — each drifting against the ship at
-    // its own parallax, so the clouds feel deep instead of painted on.
+    // its own parallax, so the clouds feel deep instead of painted on. Each layer
+    // breathes slowly, so the sky itself is alive.
     const nebLayers = [
-      { list: neb.farBlobs, par: 0.15 },
-      { list: neb.midBlobs, par: 0.4 },
-      { list: neb.blobs, par: 0.8 },
+      { list: neb.farBlobs, par: 0.15, breathe: 0.10 },
+      { list: neb.midBlobs, par: 0.4, breathe: 0.16 },
+      { list: neb.blobs, par: 0.8, breathe: 0.22 },
     ];
     for (const layer of nebLayers) {
-      for (const b of layer.list) {
+      for (let bi = 0; bi < layer.list.length; bi += 1) {
+        const b = layer.list[bi];
         const bx = b.x - px * layer.par * 10;
         const by = b.y - py * layer.par * 10;
-        const g = context.createRadialGradient(bx, by, 0, bx, by, b.r);
-        g.addColorStop(0, rgba(b.color, b.a));
+        const breathe = 1 + layer.breathe * Math.sin(time * 0.35 + bi * 1.7 + layer.par * 9);
+        const g = context.createRadialGradient(bx, by, 0, bx, by, b.r * breathe);
+        g.addColorStop(0, rgba(b.color, b.a * breathe));
         g.addColorStop(1, rgba(b.color, 0));
         context.fillStyle = g;
-        context.fillRect(bx - b.r, by - b.r, b.r * 2, b.r * 2);
+        context.fillRect(bx - b.r * breathe, by - b.r * breathe, b.r * 2 * breathe, b.r * 2 * breathe);
       }
     }
     // Star-forming knots: bright cores inside the near clouds.
@@ -266,10 +273,70 @@ export function createRenderer(canvas) {
         }
       }
     });
+    // Shooting stars: seeded streaks that cross the sky on their own slow
+    // cycles, and one rare comet with a glowing tail, all pure functions of time.
+    context.globalAlpha = 1;
+    const SHOOTERS = [
+      { x0: 120, y0: 60, dx: 0.8, dy: 0.45, period: 11, len: 70 },
+      { x0: 700, y0: 40, dx: -0.7, dy: 0.5, period: 17, len: 90 },
+      { x0: 420, y0: 20, dx: 0.9, dy: 0.35, period: 23, len: 60 },
+      { x0: 900, y0: 150, dx: -0.85, dy: 0.4, period: 29, len: 80 },
+    ];
+    for (const s of SHOOTERS) {
+      const phase = (time % s.period) / s.period;
+      if (phase > 0.12) continue; // the streak only lives in the first slice of its cycle
+      const prog = phase / 0.12;
+      const hx = s.x0 + s.dx * prog * 420;
+      const hy = s.y0 + s.dy * prog * 420;
+      const fade = Math.sin(prog * Math.PI);
+      const tail = context.createLinearGradient(hx, hy, hx - s.dx * s.len, hy - s.dy * s.len);
+      tail.addColorStop(0, `rgba(255,255,255,${0.9 * fade})`);
+      tail.addColorStop(1, 'rgba(255,255,255,0)');
+      context.strokeStyle = tail;
+      context.lineWidth = 1.6;
+      context.beginPath();
+      context.moveTo(hx, hy);
+      context.lineTo(hx - s.dx * s.len, hy - s.dy * s.len);
+      context.stroke();
+      context.fillStyle = `rgba(255,255,255,${0.9 * fade})`;
+      context.beginPath();
+      context.arc(hx, hy, 1.8, 0, Math.PI * 2);
+      context.fill();
+    }
+    // The comet: one slow diagonal crossing every 47 seconds, head glowing
+    // blue-white with a long fading tail.
+    {
+      const period = 47;
+      const phase = (time % period) / period;
+      if (phase < 0.55 && phase > 0.02) {
+        const prog = (phase - 0.02) / 0.53;
+        const hx = -60 + prog * 1080;
+        const hy = 470 - prog * 380;
+        const fade = Math.sin(prog * Math.PI);
+        const cg = context.createRadialGradient(hx, hy, 0, hx, hy, 26);
+        cg.addColorStop(0, `rgba(190,225,255,${0.55 * fade})`);
+        cg.addColorStop(1, 'rgba(190,225,255,0)');
+        context.fillStyle = cg;
+        context.beginPath();
+        context.arc(hx, hy, 26, 0, Math.PI * 2);
+        context.fill();
+        const ctail = context.createLinearGradient(hx, hy, hx - 150, hy + 55);
+        ctail.addColorStop(0, `rgba(160,200,255,${0.7 * fade})`);
+        ctail.addColorStop(1, 'rgba(160,200,255,0)');
+        context.strokeStyle = ctail;
+        context.lineWidth = 5;
+        context.beginPath();
+        context.moveTo(hx, hy);
+        context.lineTo(hx - 150, hy + 55);
+        context.stroke();
+        context.fillStyle = `rgba(255,255,255,${0.95 * fade})`;
+        context.beginPath();
+        context.arc(hx, hy, 3.2, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
     context.globalAlpha = 1;
   }
-
-  /** A textured planet: surface detail per type, terminator shading, atmosphere rim. */
   function drawPlanetAt(x, y, radius, planet, time, lightAngle) {
     const type = PLANET_TYPES[planet.type] || PLANET_TYPES.barren;
     const r = radius;
@@ -332,9 +399,34 @@ export function createRenderer(canvas) {
         context.lineTo(rng() * r, -r * 0.3 + rng() * r * 0.6);
         context.stroke();
       }
+      // Aurora curtains shimmering over the poles, rippling with time.
+      for (let c = 0; c < 2; c += 1) {
+        const poleY = c === 0 ? -r * 0.72 : r * 0.72;
+        const hue = c === 0 ? '120,255,170' : '170,140,255';
+        const wave = 0.5 + 0.5 * Math.sin(time * 1.4 + c * 2.1);
+        context.strokeStyle = `rgba(${hue},${0.28 + wave * 0.22})`;
+        context.lineWidth = 3.5;
+        context.beginPath();
+        for (let x = -r * 0.9; x <= r * 0.9; x += 4) {
+          const y = poleY + Math.sin(x * 0.12 + time * 1.8 + c * 3) * r * 0.09;
+          if (x === -r * 0.9) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+        context.stroke();
+        context.strokeStyle = `rgba(${hue},${0.12 + wave * 0.1})`;
+        context.lineWidth = 8;
+        context.beginPath();
+        for (let x = -r * 0.9; x <= r * 0.9; x += 4) {
+          const y = poleY + Math.sin(x * 0.12 + time * 1.8 + c * 3) * r * 0.09;
+          if (x === -r * 0.9) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+        context.stroke();
+      }
     } else if (planet.type === 'volcanic') {
-      // Glowing lava cracks.
-      context.strokeStyle = 'rgba(255,110,30,0.85)';
+      // Glowing lava cracks, pulsing with the planet's heat.
+      const pulse = 0.65 + 0.35 * Math.sin(time * 2.2 + (planet.surfaceSeed || 1) % 10);
+      context.strokeStyle = `rgba(255,110,30,${0.85 * pulse + 0.15})`;
       context.lineWidth = 1.6;
       for (let i = 0; i < 5; i += 1) {
         context.beginPath();
@@ -344,10 +436,22 @@ export function createRenderer(canvas) {
         context.lineTo(sx + (rng() - 0.5) * r, sy + (rng() - 0.5) * r * 0.6);
         context.stroke();
       }
-      context.fillStyle = 'rgba(255,80,20,0.35)';
+      context.fillStyle = `rgba(255,80,20,${0.35 * pulse + 0.1})`;
       context.beginPath();
       context.arc(r * 0.3, r * 0.25, r * 0.2, 0, Math.PI * 2);
       context.fill();
+      // Rising ember particles, seeded, cycling upward forever.
+      for (let i = 0; i < 9; i += 1) {
+        const ex = -r * 0.8 + rng() * r * 1.6;
+        const rise = ((time * (6 + (i % 3) * 3) + i * 23) % (r * 2.4)) - r * 0.4;
+        const ey = r * 0.9 - rise;
+        if (Math.abs(ex) > r || ey < -r || ey > r) continue;
+        const ea = Math.max(0, 0.9 - rise / (r * 2.4));
+        context.fillStyle = `rgba(255,${140 + (i % 3) * 30},40,${ea})`;
+        context.beginPath();
+        context.arc(ex, ey, 1 + (i % 2) * 0.8, 0, Math.PI * 2);
+        context.fill();
+      }
     } else if (planet.type === 'terran' || planet.type === 'ocean') {
       // Continents / cloud swirls.
       for (let i = 0; i < 5; i += 1) {
@@ -361,6 +465,25 @@ export function createRenderer(canvas) {
         context.beginPath();
         context.ellipse(-r * 0.5 + rng() * r, -r * 0.5 + rng() * r, r * 0.4, r * 0.08, rng() * 3, 0, Math.PI * 2);
         context.fill();
+      }
+      if (planet.type === 'ocean') {
+        // Moving specular shimmer: a sun-glint that slides across the water.
+        const gx = -r * 0.7 + ((time * r * 0.12) % (r * 1.4));
+        const glint = context.createRadialGradient(gx, -r * 0.25, 1, gx, -r * 0.25, r * 0.55);
+        glint.addColorStop(0, 'rgba(255,255,255,0.5)');
+        glint.addColorStop(1, 'rgba(255,255,255,0)');
+        context.fillStyle = glint;
+        context.beginPath();
+        context.ellipse(gx, -r * 0.25, r * 0.55, r * 0.2, 0, 0, Math.PI * 2);
+        context.fill();
+        for (let i = 0; i < 4; i += 1) {
+          const sx = -r * 0.8 + rng() * r * 1.6;
+          const sy = -r * 0.5 + rng() * r;
+          context.fillStyle = `rgba(255,255,255,${0.25 + 0.35 * Math.abs(Math.sin(time * 2 + i * 1.9))})`;
+          context.beginPath();
+          context.arc(sx, sy, 1.2, 0, Math.PI * 2);
+          context.fill();
+        }
       }
     } else {
       // Craters for barren, desert, toxic worlds.
@@ -379,6 +502,30 @@ export function createRenderer(canvas) {
         context.stroke();
       }
     }
+    // Faceted gem clusters on crystalline worlds, catching the light.
+    if (planet.anomaly === 'Crystalline Forest') {
+      for (let i = 0; i < 5; i += 1) {
+        const gx = -r * 0.7 + rng() * r * 1.4;
+        const gy = -r * 0.6 + rng() * r * 1.2;
+        const gs = r * (0.1 + rng() * 0.12);
+        const sparkle = 0.55 + 0.45 * Math.sin(time * 2.4 + i * 1.3 + (planet.surfaceSeed || 1) % 7);
+        context.fillStyle = `rgba(190,225,255,${0.75 * sparkle})`;
+        context.beginPath();
+        context.moveTo(gx, gy - gs);
+        context.lineTo(gx + gs * 0.55, gy);
+        context.lineTo(gx, gy + gs * 0.4);
+        context.lineTo(gx - gs * 0.55, gy);
+        context.closePath();
+        context.fill();
+        context.fillStyle = `rgba(255,255,255,${0.9 * sparkle})`;
+        context.beginPath();
+        context.moveTo(gx, gy - gs);
+        context.lineTo(gx + gs * 0.55, gy);
+        context.lineTo(gx, gy);
+        context.closePath();
+        context.fill();
+      }
+    }
     // Terminator: the night side away from the star.
     const term = context.createLinearGradient(-lx * r, -ly * r, lx * r, ly * r);
     term.addColorStop(0, 'rgba(0,0,10,0)');
@@ -387,20 +534,33 @@ export function createRenderer(canvas) {
     context.fillStyle = term;
     context.fillRect(-r, -r, r * 2, r * 2);
     context.restore();
-    // Rings.
+    // Rings: a grand multi-band system, with the ring's shadow cast on the disc.
     if (planet.ring) {
       context.save();
+      context.beginPath();
+      context.arc(0, 0, r, 0, Math.PI * 2);
+      context.clip();
+      context.save();
       context.rotate(-0.35);
-      context.strokeStyle = 'rgba(220,200,160,0.55)';
-      context.lineWidth = 2;
-      context.beginPath();
-      context.ellipse(0, 0, r * 1.7, r * 0.42, 0, 0, Math.PI * 2);
-      context.stroke();
-      context.strokeStyle = 'rgba(220,200,160,0.25)';
-      context.lineWidth = 5;
-      context.beginPath();
-      context.ellipse(0, 0, r * 1.9, r * 0.5, 0, 0, Math.PI * 2);
-      context.stroke();
+      context.fillStyle = 'rgba(0,0,0,0.30)';
+      context.fillRect(-r * 2, -r * 0.02, r * 4, r * 0.13);
+      context.restore();
+      context.restore();
+      context.save();
+      context.rotate(-0.35);
+      const bands = [
+        { rx: 1.45, alpha: 0.65, w: 2.5 },
+        { rx: 1.62, alpha: 0.4, w: 4 },
+        { rx: 1.82, alpha: 0.55, w: 2 },
+        { rx: 2.0, alpha: 0.22, w: 5 },
+      ];
+      for (const b of bands) {
+        context.strokeStyle = `rgba(225,205,165,${b.alpha})`;
+        context.lineWidth = b.w;
+        context.beginPath();
+        context.ellipse(0, 0, r * b.rx, r * b.rx * 0.26, 0, 0, Math.PI * 2);
+        context.stroke();
+      }
       context.restore();
     }
     // Moons.
@@ -427,20 +587,37 @@ export function createRenderer(canvas) {
     context.translate(x, y);
     context.rotate(angle);
     context.scale(s, s);
-    // Engine trail particles (visual only).
+    // Engine trail particles (visual only): layered glow, hot core, sparks.
     if (thrusting) {
-      trail.push({ x: -20, y: 0, life: 1, hue: Math.random() < 0.5 ? '#ffb347' : '#7fd4e8' });
-      if (trail.length > 26) trail.shift();
+      trail.push({ x: -20, y: 0, life: 1, hue: Math.random() < 0.5 ? '#ffb347' : '#7fd4e8', spark: Math.random() < 0.3 });
+      if (trail.length > 34) trail.shift();
     }
     for (const p of trail) {
-      p.life -= 0.06;
-      p.x -= 2.2;
+      p.life -= 0.045;
+      p.x -= 2.4;
       if (p.life > 0) {
-        context.globalAlpha = Math.max(0, p.life) * 0.7;
+        const a = Math.max(0, p.life);
+        const py = p.y + Math.sin(p.life * 20) * 2.5;
+        // Soft outer glow.
+        context.globalAlpha = a * 0.35;
         context.fillStyle = p.hue;
         context.beginPath();
-        context.arc(p.x, p.y + Math.sin(p.life * 20) * 2, 2.4 * p.life + 0.6, 0, Math.PI * 2);
+        context.arc(p.x, py, (2.4 * a + 0.6) * 2.4, 0, Math.PI * 2);
         context.fill();
+        // Hot core.
+        context.globalAlpha = a * 0.9;
+        context.fillStyle = '#fff3c4';
+        context.beginPath();
+        context.arc(p.x, py, 1.4 * a + 0.4, 0, Math.PI * 2);
+        context.fill();
+        // Spark cross on the brightest motes.
+        if (p.spark) {
+          context.globalAlpha = a * 0.8;
+          context.fillStyle = '#ffffff';
+          const s = 3.5 * a + 1;
+          context.fillRect(p.x - s, py - 0.5, s * 2, 1);
+          context.fillRect(p.x - 0.5, py - s, 1, s * 2);
+        }
       }
     }
     context.globalAlpha = 1;
@@ -928,6 +1105,8 @@ export function createRenderer(canvas) {
 
   function drawHud(state) {
     panel(0, 0, FIELD.width, 40, 'rgba(13,21,38,0.92)');
+    context.fillStyle = 'rgba(232,182,76,0.65)';
+    context.fillRect(0, 40, FIELD.width, 1);
     text(`FUEL ${Math.ceil(state.fuel)}/${state.maxFuel}`, 14, 26, 16, PALETTE.fuel, 'left', 'bold');
     text(`HULL ${Math.ceil(state.hull)}/${state.maxHull}`, 150, 26, 16, PALETTE.hull, 'left', 'bold');
     text(`DATA ${state.data}`, 290, 26, 16, PALETTE.data, 'left', 'bold');
@@ -977,6 +1156,23 @@ export function createRenderer(canvas) {
     context.font = `bold 22px ${FONT}`;
     const w = Math.ceil(context.measureText(fx.banner).width) + 36;
     context.fillRect(-w / 2, -22, w, 44);
+    // Light sweep: a bright diagonal band gliding across the banner.
+    context.save();
+    context.beginPath();
+    context.rect(-w / 2, -22, w, 44);
+    context.clip();
+    const sweepX = -w / 2 + ((state.time * 160) % (w + 120)) - 60;
+    const sweep = context.createLinearGradient(sweepX - 30, 0, sweepX + 30, 0);
+    sweep.addColorStop(0, 'rgba(255,240,200,0)');
+    sweep.addColorStop(0.5, 'rgba(255,240,200,0.28)');
+    sweep.addColorStop(1, 'rgba(255,240,200,0)');
+    context.fillStyle = sweep;
+    context.save();
+    context.translate(sweepX, 0);
+    context.rotate(0.35);
+    context.fillRect(-30, -40, 60, 80);
+    context.restore();
+    context.restore();
     context.strokeStyle = PALETTE.accent;
     context.lineWidth = 2;
     context.strokeRect(-w / 2 + 0.5, -21.5, w - 1, 43);
@@ -984,7 +1180,7 @@ export function createRenderer(canvas) {
     context.restore();
   }
 
-  /** Warp flash: streaks bursting from the centre plus a white wash. */
+  /** Warp flash: streaks bursting from the centre, a light bloom, plus a white wash. */
   function drawWarpFlash(state) {
     const f = state.fx.warpFlash;
     if (f <= 0) return;
@@ -992,8 +1188,8 @@ export function createRenderer(canvas) {
     context.globalAlpha = Math.min(1, f);
     context.strokeStyle = '#cfe8ff';
     context.lineWidth = 2;
-    for (let i = 0; i < 24; i += 1) {
-      const a = (i / 24) * Math.PI * 2 + state.time * 0.4;
+    for (let i = 0; i < 32; i += 1) {
+      const a = (i / 32) * Math.PI * 2 + state.time * 0.4;
       const r0 = 60 + (1 - f) * 260;
       const r1 = r0 + 40 + f * 120;
       context.globalAlpha = Math.min(1, f) * 0.7;
@@ -1002,6 +1198,16 @@ export function createRenderer(canvas) {
       context.lineTo(480 + Math.cos(a) * r1, 270 + Math.sin(a) * r1);
       context.stroke();
     }
+    // Warp-in light bloom at the arrival point.
+    const bloom = context.createRadialGradient(480, 270, 4, 480, 270, 220);
+    bloom.addColorStop(0, `rgba(255,255,255,${0.65 * f})`);
+    bloom.addColorStop(0.5, `rgba(160,200,255,${0.25 * f})`);
+    bloom.addColorStop(1, 'rgba(160,200,255,0)');
+    context.globalAlpha = 1;
+    context.fillStyle = bloom;
+    context.beginPath();
+    context.arc(480, 270, 220, 0, Math.PI * 2);
+    context.fill();
     context.globalAlpha = f * 0.35;
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, FIELD.width, FIELD.height);
@@ -1010,26 +1216,35 @@ export function createRenderer(canvas) {
 
   function drawTitle(state, best) {
     starfield(state, 'void');
-    // Hero ship, large, flying up-right.
-    drawShip(200, 210, -0.55, true, 4.4, state.time);
+    // Hero ship gliding on a slow arc across the title, engine burning.
+    const shipX = 480 + Math.sin(state.time * 0.16) * 330;
+    const shipY = 222 + Math.sin(state.time * 0.4) * 10;
     context.fillStyle = 'rgba(127,212,232,0.12)';
     context.beginPath();
-    context.arc(200, 210, 120, 0, Math.PI * 2);
+    context.arc(shipX, shipY, 110, 0, Math.PI * 2);
     context.fill();
-    text('STARLIGHT DRIFT', 480, 96, 54, PALETTE.text, 'center', 'bold');
-    text('A S T R A E A   S U R V E Y', 480, 128, 20, PALETTE.accent, 'center');
-    text('Chart the sector. Recover the three Lost Ark beacons.', 480, 318, 17, PALETTE.muted, 'center');
-    text('Fly with WASD / arrows.  F scan.  L land.  X board wrecks.  1–6 crew abilities.  M map.  C codex.  B dock.', 480, 344, 14, PALETTE.muted, 'center');
-    // Six-officer crew row.
+    drawShip(shipX, shipY, -0.55, true, 3.4, state.time);
+    text('STARLIGHT DRIFT', 480, 88, 54, PALETTE.text, 'center', 'bold');
+    text('A S T R A E A   S U R V E Y', 480, 120, 20, PALETTE.accent, 'center');
+    text('Six officers. Gravity slingshots. Ion storms. Derelict ships. The Ark Guardian awaits.', 480, 150, 15, PALETTE.cyan, 'center');
+    text('Chart the sector. Recover the three Lost Ark beacons.', 480, 312, 17, PALETTE.muted, 'center');
+    text('Fly with WASD / arrows.  F scan.  L land.  X board wrecks.  1–6 crew abilities.  M map.  C codex.  B dock.', 480, 338, 14, PALETTE.muted, 'center');
+    // Six-officer crew row, gently bobbing, each portrait rim-lit in her colour.
     const crewX = [100, 252, 404, 556, 708, 860];
     for (let i = 0; i < CREW.length; i += 1) {
-      drawPortrait(CREW[i], crewX[i] - 46, 372, 92);
-      text(CREW[i].name, crewX[i], 486, 12, PALETTE.text, 'center');
-      text(CREW[i].role, crewX[i], 503, 11, PALETTE.muted, 'center');
+      const bob = Math.sin(state.time * 1.2 + i * 0.9) * 3;
+      drawPortrait(CREW[i], crewX[i] - 46, 372 + bob, 92);
+      const rim = 0.35 + 0.3 * Math.sin(state.time * 2 + i * 1.1);
+      context.strokeStyle = rgba(CREW[i].trim, rim);
+      context.lineWidth = 2.5;
+      context.beginPath();
+      context.arc(crewX[i], 372 + bob + 46, 47, Math.PI * 0.9, Math.PI * 1.7);
+      context.stroke();
+      text(CREW[i].name, crewX[i], 486 + bob, 12, PALETTE.text, 'center');
+      text(CREW[i].role, crewX[i], 503 + bob, 11, PALETTE.muted, 'center');
     }
-    button(380, 252, 200, 40, 'Begin Expedition', true, 'start');
-    if (best > 0) text(`Best score ${best}`, 480, 238, 15, PALETTE.accent, 'center');
-    text('Six officers. Gravity slingshots. Ion storms. Derelict ships. The Ark Guardian awaits.', 480, 168, 15, PALETTE.cyan, 'center');
+    button(380, 256, 200, 40, 'Begin Expedition', true, 'start');
+    if (best > 0) text(`Best score ${best}`, 946, 30, 15, PALETTE.accent, 'right', 'bold');
   }
 
   function drawStarmap(state) {
@@ -1066,6 +1281,20 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.arc(sys.map.x, sys.map.y, selected ? 15 : 11, 0, Math.PI * 2);
       context.fill();
+      // Showpiece systems wear a coloured halo and a wonder label.
+      if (sys.showpiece) {
+        const sp = SHOWPIECE_LABELS[sys.showpiece];
+        context.strokeStyle = sp.color;
+        context.lineWidth = 2;
+        context.beginPath();
+        context.arc(sys.map.x, sys.map.y, 30, 0, Math.PI * 2);
+        context.stroke();
+        context.strokeStyle = rgba(sp.color, 0.35);
+        context.beginPath();
+        context.arc(sys.map.x, sys.map.y, 35, state.time * 0.3, state.time * 0.3 + 1.4);
+        context.stroke();
+        text(`◆ ${sp.short}`, sys.map.x, sys.map.y + 62, 10, sp.color, 'center', 'bold');
+      }
       if (sys.isBeaconSystem) {
         context.strokeStyle = PALETTE.accent;
         context.lineWidth = 2;
@@ -1103,8 +1332,9 @@ export function createRenderer(canvas) {
     }
     const sel = systems[state.selectedSystem];
     const selTheme = SYSTEM_THEMES[sel.theme];
+    const selSp = sel.showpiece ? SHOWPIECE_LABELS[sel.showpiece] : null;
     panel(20, 440, 560, 84, 'rgba(16,24,43,0.95)');
-    text(`${sel.name} system — ${sel.planets.length} planets — ${selTheme.name} sector${sel.isHome ? ' — home of Astraea Station' : ''}${sel.isBeaconSystem ? ' — beacon signal detected' : ''}`, 36, 468, 15, PALETTE.text, 'left');
+    text(`${sel.name} system — ${sel.planets.length} planets — ${selTheme.name} sector${sel.isHome ? ' — home of Astraea Station' : ''}${sel.isBeaconSystem ? ' — beacon signal detected' : ''}${selSp ? ` — ◆ ${selSp.name}` : ''}`, 36, 468, 15, PALETTE.text, 'left');
     text(sel.planets.map((p) => `${p.name} (${PLANET_TYPES[p.type].name})`).join('   '), 36, 492, 13, PALETTE.muted, 'left');
     text(`⚡ ${sel.storms.length} ion storm${sel.storms.length === 1 ? '' : 's'}   ✦ ${sel.derelicts.length} derelict${sel.derelicts.length === 1 ? '' : 's'} — click a system, then warp. Esc returns to flight.`, 36, 512, 12, selTheme.accent, 'left');
     button(620, 452, 150, 36, state.selectedSystem === state.systemIndex ? 'Already Here' : 'Warp Here', state.selectedSystem !== state.systemIndex, 'warp');
@@ -1196,6 +1426,17 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.arc(0, 0, coreR, 0, Math.PI * 2);
       context.stroke();
+      // Core pulse: expanding rings while the core is exposed.
+      if (g.coreExposed) {
+        for (let i = 0; i < 2; i += 1) {
+          const pr = ((state.time * 55 + i * 32) % 64) + coreR + 4;
+          context.strokeStyle = `rgba(255,190,80,${0.55 * (1 - (pr - coreR - 4) / 64)})`;
+          context.lineWidth = 2;
+          context.beginPath();
+          context.arc(0, 0, pr, 0, Math.PI * 2);
+          context.stroke();
+        }
+      }
       context.restore();
     } else {
       // Pirate ambush: the captain's raider, circled by two escorts.
@@ -1270,8 +1511,17 @@ export function createRenderer(canvas) {
     if (dormant) {
       text('DORMANT — repair above 60 hull to re-engage', g.x, low ? g.y - 74 : g.y + 102, 12, PALETTE.muted, 'center', 'bold');
     }
-    // Volley projectiles: burning orbs with trails.
+    // Volley projectiles: burning orbs with long glow trails.
     for (const p of g.volley) {
+      const trailGrad = context.createLinearGradient(p.x - p.vx * 0.14, p.y - p.vy * 0.14, p.x, p.y);
+      trailGrad.addColorStop(0, 'rgba(255,120,40,0)');
+      trailGrad.addColorStop(1, 'rgba(255,180,80,0.85)');
+      context.strokeStyle = trailGrad;
+      context.lineWidth = 3.5;
+      context.beginPath();
+      context.moveTo(p.x - p.vx * 0.14, p.y - p.vy * 0.14);
+      context.lineTo(p.x, p.y);
+      context.stroke();
       const pg = context.createRadialGradient(p.x, p.y, 1, p.x, p.y, 14);
       pg.addColorStop(0, 'rgba(255,220,140,0.95)');
       pg.addColorStop(0.4, 'rgba(255,120,40,0.7)');
@@ -1386,6 +1636,54 @@ export function createRenderer(canvas) {
       context.closePath();
       context.fill();
     }
+    // Animated life, per planet type: aurora over ice, ember fall over lava,
+    // drifting clouds everywhere, spores over living worlds.
+    const sTime = state.time;
+    if (planet.type === 'ice') {
+      for (let c = 0; c < 2; c += 1) {
+        const hue = c === 0 ? '120,255,170' : '170,140,255';
+        context.strokeStyle = `rgba(${hue},${0.3 + 0.15 * Math.sin(sTime * 1.3 + c * 2)})`;
+        context.lineWidth = 6;
+        context.beginPath();
+        for (let x = 0; x <= FIELD.width; x += 8) {
+          const y = 90 + c * 46 + Math.sin(x * 0.012 + sTime * 0.9 + c * 3) * 22;
+          if (x === 0) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+        context.stroke();
+      }
+    }
+    if (planet.type === 'volcanic') {
+      const erng = createRandom((planet.surfaceSeed || 1) * 3 + 11);
+      for (let i = 0; i < 26; i += 1) {
+        const ex = erng() * FIELD.width;
+        const ey = (sTime * (14 + (i % 4) * 6) + i * 47) % 540;
+        context.fillStyle = `rgba(255,${120 + (i % 3) * 40},40,0.75)`;
+        context.beginPath();
+        context.arc(ex + Math.sin(sTime + i) * 8, ey, 1.6, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const cx = ((i * 211 + sTime * (6 + i * 2)) % 1100) - 70;
+      const cy = 60 + i * 42;
+      context.fillStyle = 'rgba(255,255,255,0.07)';
+      context.beginPath();
+      context.ellipse(cx, cy, 90 + i * 12, 12 + (i % 3) * 4, 0, 0, Math.PI * 2);
+      context.fill();
+    }
+    if (planet.type === 'terran' || planet.type === 'ocean') {
+      const frng = createRandom((planet.surfaceSeed || 1) * 5 + 3);
+      for (let i = 0; i < 16; i += 1) {
+        const fx = frng() * FIELD.width;
+        const fy = 380 + frng() * 120;
+        const fa = 0.3 + 0.5 * Math.abs(Math.sin(sTime * 1.6 + i * 1.7));
+        context.fillStyle = `rgba(200,255,170,${fa})`;
+        context.beginPath();
+        context.arc(fx + Math.sin(sTime * 0.7 + i * 2) * 10, fy + Math.cos(sTime * 0.5 + i) * 6, 1.8, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
     // The Astraea, landed on the near ridge, ramp down.
     const groundY = 448 + Math.sin(480 * 0.011 + 2.6) * 14 + Math.sin(480 * 0.027 + 5.2) * 14 * 0.45;
     context.save();
@@ -1400,10 +1698,15 @@ export function createRenderer(canvas) {
     context.stroke();
     context.restore();
     drawShip(480, groundY - 30, 0, false, 2.4, state.time);
-    // Officer cut-in with the landing line.
+    // Officer cut-in with the landing line, haloed in her own colour.
     context.fillStyle = '#000000';
     context.fillRect(0, 0, FIELD.width, 34);
     context.fillRect(0, FIELD.height - 34, FIELD.width, 34);
+    const pg = context.createRadialGradient(823, 171, 6, 823, 171, 110);
+    pg.addColorStop(0, rgba(crew.trim, 0.3));
+    pg.addColorStop(1, 'rgba(0,0,0,0)');
+    context.fillStyle = pg;
+    context.fillRect(713, 61, 220, 220);
     drawPortrait(crew, 748, 96, 150);
     context.fillStyle = 'rgba(10,14,26,0.85)';
     context.fillRect(748, 246, 150, 20);
@@ -1440,6 +1743,13 @@ export function createRenderer(canvas) {
     text(ev.title, 480, 66, 24, '#f2a0c8', 'center', 'bold');
     const left = crewById(ev.pair[0]);
     const right = crewById(ev.pair[1]);
+    for (const [officer, px] of [[left, 305], [right, 655]]) {
+      const bg = context.createRadialGradient(px, 157, 6, px, 157, 100);
+      bg.addColorStop(0, rgba(officer.trim, 0.28));
+      bg.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = bg;
+      context.fillRect(px - 100, 57, 200, 200);
+    }
     drawPortrait(left, 240, 92, 130);
     drawPortrait(right, 590, 92, 130);
     text(left.name, 305, 240, 13, PALETTE.text, 'center');
@@ -1473,38 +1783,165 @@ export function createRenderer(canvas) {
     }
   }
 
+  /** The Nyx black hole: event horizon, glowing accretion disk, bent starlight ring, infall. */
+  function drawBlackHole(state, sys) {
+    const cx = 480;
+    const cy = 270;
+    const time = state.time;
+    // Deep gravitational glow.
+    const glow = context.createRadialGradient(cx, cy, 10, cx, cy, sys.starRadius + 150);
+    glow.addColorStop(0, 'rgba(255,180,90,0.5)');
+    glow.addColorStop(0.45, 'rgba(180,90,220,0.22)');
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    context.globalAlpha = 0.85;
+    context.fillStyle = glow;
+    context.beginPath();
+    context.arc(cx, cy, sys.starRadius + 150, 0, Math.PI * 2);
+    context.fill();
+    context.globalAlpha = 1;
+    // Light-bent starfield ring: bright points bent around the horizon.
+    for (let i = 0; i < 26; i += 1) {
+      const a = (i / 26) * Math.PI * 2 + time * 0.05;
+      const rr = sys.starRadius + 62 + Math.sin(i * 2.7) * 8;
+      const tw = 0.4 + 0.6 * Math.abs(Math.sin(time * 1.5 + i));
+      context.globalAlpha = tw * 0.9;
+      context.fillStyle = i % 3 === 0 ? '#ffd27f' : '#dfe8ff';
+      context.beginPath();
+      context.arc(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 0.9, 1.6, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.globalAlpha = 1;
+    // Accretion disk: glowing spiral bands, tilted, slowly turning.
+    context.save();
+    context.translate(cx, cy);
+    context.rotate(-0.28 + time * 0.02);
+    context.globalCompositeOperation = 'lighter';
+    const bands = [
+      { rx: 52, c: '#fff3c4', a: 0.95, w: 7 },
+      { rx: 66, c: '#ffd27f', a: 0.85, w: 10 },
+      { rx: 84, c: '#ff9d3c', a: 0.7, w: 12 },
+      { rx: 104, c: '#ff5a2a', a: 0.45, w: 14 },
+      { rx: 124, c: '#b45a8a', a: 0.28, w: 16 },
+    ];
+    for (const b of bands) {
+      context.strokeStyle = rgba(b.c, b.a);
+      context.lineWidth = b.w;
+      context.beginPath();
+      context.ellipse(0, 0, b.rx, b.rx * 0.3, 0, 0, Math.PI * 2);
+      context.stroke();
+    }
+    // Doppler-brightened near side: the approaching edge burns brighter.
+    context.strokeStyle = 'rgba(255,240,200,0.9)';
+    context.lineWidth = 5;
+    context.beginPath();
+    context.ellipse(0, 0, 66, 66 * 0.3, 0, Math.PI * 0.15, Math.PI * 0.85);
+    context.stroke();
+    context.restore();
+    context.globalCompositeOperation = 'source-over';
+    // Infall particles spiralling into the horizon.
+    const irng = createRandom(4242 + sys.index * 77);
+    for (let i = 0; i < 22; i += 1) {
+      const a0 = irng() * Math.PI * 2;
+      const speed = 6 + irng() * 10;
+      const rr = 130 - ((time * speed + irng() * 90) % 95);
+      const a = a0 + time * 0.25;
+      const fade = Math.max(0, (rr - sys.starRadius - 4) / 60);
+      context.globalAlpha = 0.75 * fade;
+      context.fillStyle = irng() < 0.5 ? '#ffd27f' : '#cfe8ff';
+      context.beginPath();
+      context.arc(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 0.32, 1.5, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.globalAlpha = 1;
+    // The event horizon itself: perfect black, ringed by the photon sphere.
+    context.fillStyle = '#000000';
+    context.beginPath();
+    context.arc(cx, cy, sys.starRadius, 0, Math.PI * 2);
+    context.fill();
+    const photon = 0.7 + 0.3 * Math.sin(time * 2.4);
+    context.strokeStyle = `rgba(255,220,150,${photon})`;
+    context.lineWidth = 2.5;
+    context.beginPath();
+    context.arc(cx, cy, sys.starRadius + 2, 0, Math.PI * 2);
+    context.stroke();
+  }
+
+  /** The Kestrel supernova remnant: expanding coloured gas shells, bright core, debris arcs. */
+  function drawSupernovaShells(state, sys) {
+    const cx = 480;
+    const cy = 270;
+    const time = state.time;
+    const shellColors = ['#ff5a3c', '#ff9d5c', '#c48fff', '#ff7fbf'];
+    for (let i = 0; i < 4; i += 1) {
+      const rr = sys.starRadius + 46 + i * 34 + Math.sin(time * 0.5 + i * 1.3) * 7;
+      const g = context.createRadialGradient(cx, cy, rr - 14, cx, cy, rr + 14);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(0.5, rgba(shellColors[i], 0.30 - i * 0.04));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = g;
+      context.beginPath();
+      context.arc(cx, cy, rr + 14, 0, Math.PI * 2);
+      context.fill();
+    }
+    // Drifting debris arcs, slowly wheeling around the remnant.
+    context.strokeStyle = 'rgba(255,220,180,0.5)';
+    context.lineWidth = 2;
+    for (let i = 0; i < 5; i += 1) {
+      const rr = sys.starRadius + 70 + i * 22;
+      const a0 = time * (0.08 + i * 0.03) + i * 1.4;
+      context.beginPath();
+      context.arc(cx, cy, rr, a0, a0 + 0.9);
+      context.stroke();
+    }
+    // The remnant's heart: a fierce white-hot pulse.
+    const pulse = 0.55 + 0.3 * Math.sin(time * 2.8);
+    const core = context.createRadialGradient(cx, cy, 2, cx, cy, sys.starRadius + 26);
+    core.addColorStop(0, `rgba(255,255,255,${pulse})`);
+    core.addColorStop(1, 'rgba(255,255,255,0)');
+    context.fillStyle = core;
+    context.beginPath();
+    context.arc(cx, cy, sys.starRadius + 26, 0, Math.PI * 2);
+    context.fill();
+  }
+
   function drawFlight(state) {
     const sys = state.sector.systems[state.systemIndex];
     const theme = SYSTEM_THEMES[sys.theme] || SYSTEM_THEMES.void;
     starfield(state, sys.theme);
-    // Star glow, layered, in the system theme.
-    const glow = context.createRadialGradient(480, 270, 10, 480, 270, sys.starRadius + 110);
-    glow.addColorStop(0, sys.starColor);
-    glow.addColorStop(0.5, rgba(theme.glow, 0.35));
-    glow.addColorStop(1, 'rgba(0,0,0,0)');
-    context.globalAlpha = 0.6;
-    context.fillStyle = glow;
-    context.beginPath();
-    context.arc(480, 270, sys.starRadius + 110, 0, Math.PI * 2);
-    context.fill();
-    context.globalAlpha = 1;
-    // Star core with corona rays.
-    const core = context.createRadialGradient(480 - 6, 270 - 6, 2, 480, 270, sys.starRadius);
-    core.addColorStop(0, '#ffffff');
-    core.addColorStop(0.5, sys.starColor);
-    core.addColorStop(1, mix(sys.starColor, '#000000', 0.3));
-    context.fillStyle = core;
-    context.beginPath();
-    context.arc(480, 270, sys.starRadius, 0, Math.PI * 2);
-    context.fill();
-    context.strokeStyle = rgba(sys.starColor, 0.5);
-    context.lineWidth = 1.5;
-    for (let i = 0; i < 8; i += 1) {
-      const a = (i / 8) * Math.PI * 2 + state.time * 0.15;
+    // The system's heart: a black hole, a supernova remnant, or a plain star.
+    if (sys.showpiece === 'blackhole') {
+      drawBlackHole(state, sys);
+    } else {
+      // Star glow, layered, in the system theme.
+      const glow = context.createRadialGradient(480, 270, 10, 480, 270, sys.starRadius + 110);
+      glow.addColorStop(0, sys.starColor);
+      glow.addColorStop(0.5, rgba(theme.glow, 0.35));
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      context.globalAlpha = 0.6;
+      context.fillStyle = glow;
       context.beginPath();
-      context.moveTo(480 + Math.cos(a) * (sys.starRadius + 2), 270 + Math.sin(a) * (sys.starRadius + 2));
-      context.lineTo(480 + Math.cos(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4), 270 + Math.sin(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4));
-      context.stroke();
+      context.arc(480, 270, sys.starRadius + 110, 0, Math.PI * 2);
+      context.fill();
+      context.globalAlpha = 1;
+      // Star core with corona rays.
+      const core = context.createRadialGradient(480 - 6, 270 - 6, 2, 480, 270, sys.starRadius);
+      core.addColorStop(0, '#ffffff');
+      core.addColorStop(0.5, sys.starColor);
+      core.addColorStop(1, mix(sys.starColor, '#000000', 0.3));
+      context.fillStyle = core;
+      context.beginPath();
+      context.arc(480, 270, sys.starRadius, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = rgba(sys.starColor, 0.5);
+      context.lineWidth = 1.5;
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i / 8) * Math.PI * 2 + state.time * 0.15;
+        context.beginPath();
+        context.moveTo(480 + Math.cos(a) * (sys.starRadius + 2), 270 + Math.sin(a) * (sys.starRadius + 2));
+        context.lineTo(480 + Math.cos(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4), 270 + Math.sin(a) * (sys.starRadius + 14 + Math.sin(state.time * 2 + i) * 4));
+        context.stroke();
+      }
+      if (sys.showpiece === 'supernova') drawSupernovaShells(state, sys);
     }
     // Ambient density: drifting debris shards and distant traffic on slow lanes.
     const dressing = fieldDressing(state.sector.seed || 1, sys.index);
@@ -1565,6 +2002,11 @@ export function createRenderer(canvas) {
     }
     context.restore();
     text(sys.name, 480, 270 + sys.starRadius + 18, 13, PALETTE.muted, 'center');
+    // Showpiece systems wear their wonder under the star's name.
+    if (sys.showpiece) {
+      const sp = SHOWPIECE_LABELS[sys.showpiece];
+      text(`◆ ${sp.short} ◆`, 480, 270 + sys.starRadius + 36, 12, sp.color, 'center', 'bold');
+    }
     // Station in the home system.
     if (sys.isHome) {
       const sx = 480;
@@ -1704,7 +2146,7 @@ export function createRenderer(canvas) {
     }
     // The Ark Guardian encounter, when it is live in this system.
     drawGuardian(state);
-    // Scan pulse rings.
+    // Scan pulse rings, the outer one edged in a travelling rainbow shimmer.
     if (state.fx.scanPulse) {
       const p = state.fx.scanPulse;
       const pr = p.r + p.t * 240;
@@ -1718,6 +2160,28 @@ export function createRenderer(canvas) {
       context.beginPath();
       context.arc(p.x, p.y, pr * 0.7, 0, Math.PI * 2);
       context.stroke();
+      context.globalAlpha = Math.max(0, 0.9 - p.t * 0.8);
+      context.strokeStyle = `hsl(${(state.time * 140 + p.t * 360) % 360}, 95%, 68%)`;
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(p.x, p.y, pr + 5, 0, Math.PI * 2);
+      context.stroke();
+      context.globalAlpha = 1;
+    }
+    // Discovery firework burst in the scanned planet's palette.
+    if (state.fx.firework) {
+      const f = state.fx.firework;
+      const frng = createRandom(f.seed * 13 + 5);
+      const fa = Math.max(0, 1 - f.t / 1.4);
+      for (let i = 0; i < 26; i += 1) {
+        const a = (i / 26) * Math.PI * 2 + frng() * 0.2;
+        const dist = f.t * (90 + frng() * 120);
+        context.globalAlpha = fa;
+        context.fillStyle = i % 3 === 0 ? '#ffffff' : f.color;
+        context.beginPath();
+        context.arc(f.x + Math.cos(a) * dist, f.y + Math.sin(a) * dist, 2.6 * fa + 0.8, 0, Math.PI * 2);
+        context.fill();
+      }
       context.globalAlpha = 1;
     }
     const ship = state.ship;
@@ -1726,12 +2190,20 @@ export function createRenderer(canvas) {
     drawAbilities(state);
     drawBanner(state);
     drawWarpFlash(state);
-    // Portrait cut-in at event moments (assist, storm cache): bottom right, fading.
+    // Portrait cut-in at event moments (assist, storm cache): bottom right,
+    // sliding down into a soft glow backdrop, then fading.
     if (state.fx.cutIn && state.fx.cutInT > 0 && state.screen === SCREEN_FLIGHT) {
       const a = Math.min(1, state.fx.cutInT / 0.5);
-      context.globalAlpha = a;
+      const slide = Math.max(0, Math.min(1, (state.fx.cutInT - 1.4) * 2));
+      const cutY = 396 - 18 * slide;
       const cutCrew = crewById(state.fx.cutIn);
-      drawPortrait(cutCrew, 838, 396, 120);
+      const cg = context.createRadialGradient(898, cutY + 60, 6, 898, cutY + 60, 95);
+      cg.addColorStop(0, rgba(cutCrew.trim, 0.32 * a));
+      cg.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = cg;
+      context.fillRect(803, cutY - 35, 190, 190);
+      context.globalAlpha = a;
+      drawPortrait(cutCrew, 838, cutY, 120);
       context.fillStyle = 'rgba(10,14,26,0.85)';
       context.fillRect(838, 516, 120, 18);
       text(cutCrew.name, 898, 530, 11, cutCrew.trim, 'center');
@@ -1797,6 +2269,11 @@ export function createRenderer(canvas) {
       text(e.detail, x + 82, y + 14, 11, PALETTE.muted, 'left');
     }
     if (entries.length > 24) text(`…and ${entries.length - 24} more entries.`, 480, 512, 13, PALETTE.muted, 'center');
+    else {
+      const wonders = state.sector.systems.filter((s) => s.showpiece)
+        .map((s) => `${s.name} — ${SHOWPIECE_LABELS[s.showpiece].name}`).join('   ·   ');
+      if (wonders) text(`SECTOR WONDERS:  ${wonders}`, 480, 530, 12, PALETTE.accent, 'center');
+    }
     button(380, 470, 200, 36, 'Back', true, 'back');
   }
 
@@ -1904,15 +2381,22 @@ export function createRenderer(canvas) {
         button(250, oy, 640, 36, `${i + 1}. ${opt.label} — ${opt.detail}`, true, `option:${i}`);
       });
     }
-    // Letterbox + portrait cut-in while the moment is fresh.
+    // Letterbox + portrait cut-in while the moment is fresh: glowing, sliding in.
     if (state.fx.cutIn && state.fx.cutInT > 0) {
       const a = Math.min(1, state.fx.cutInT / 0.5);
+      const slide = Math.max(0, Math.min(1, (state.fx.cutInT - 1.4) * 2));
+      const cutCrew = crewById(state.fx.cutIn);
+      const cutY = 96 - 18 * slide;
+      const eg = context.createRadialGradient(823, cutY + 75, 6, 823, cutY + 75, 110);
+      eg.addColorStop(0, rgba(cutCrew.trim, 0.3 * a));
+      eg.addColorStop(1, 'rgba(0,0,0,0)');
+      context.fillStyle = eg;
+      context.fillRect(713, cutY - 35, 220, 220);
       context.globalAlpha = a;
       context.fillStyle = '#000000';
       context.fillRect(0, 0, FIELD.width, 34);
       context.fillRect(0, FIELD.height - 34, FIELD.width, 34);
-      const cutCrew = crewById(state.fx.cutIn);
-      drawPortrait(cutCrew, 748, 96, 150);
+      drawPortrait(cutCrew, 748, cutY, 150);
       context.globalAlpha = 1;
     }
   }
@@ -1977,6 +2461,11 @@ export function createRenderer(canvas) {
     button(500, 464, 180, 36, 'Title Screen', true, 'title');
   }
 
+  // Screen-change transition: a short fade with star-streaks sweeping across.
+  // (First paint sets the baseline, so staged screenshots never catch the fade.)
+  let lastScreen = null;
+  let screenChangeT = -10;
+
   function draw(state, screen, best) {
     hotspots.length = 0;
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -1995,6 +2484,26 @@ export function createRenderer(canvas) {
     else if (screen === SCREEN_CODEX) drawCodex(state);
     else if (screen === SCREEN_EVENT) drawEvent(state);
     else if (screen === SCREEN_RESULTS) drawResults(state);
+    if (screen !== lastScreen) {
+      if (lastScreen !== null) screenChangeT = state.time;
+      lastScreen = screen;
+    }
+    const fadeAge = state.time - screenChangeT;
+    if (fadeAge >= 0 && fadeAge < 0.4) {
+      const fa = 1 - fadeAge / 0.4;
+      context.fillStyle = `rgba(5,7,15,${fa * 0.85})`;
+      context.fillRect(0, 0, FIELD.width, FIELD.height);
+      context.strokeStyle = `rgba(207,232,255,${fa * 0.7})`;
+      context.lineWidth = 1.5;
+      for (let i = 0; i < 14; i += 1) {
+        const sy = 30 + i * 36;
+        const sx = ((i * 137 + fadeAge * 2400) % 1100) - 70;
+        context.beginPath();
+        context.moveTo(sx, sy);
+        context.lineTo(sx + 60 + fa * 40, sy);
+        context.stroke();
+      }
+    }
   }
 
   resize();

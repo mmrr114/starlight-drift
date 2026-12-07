@@ -286,7 +286,7 @@ export function createGame(seed) {
     accordT: 0, // Ambassador Veylara's Starlight Accord: storms harmless while > 0.
     slingshot: { charge: 0, cooldown: 0, burstT: 0 },
     // Visual-effect state the renderer reads (banner, shake, flash, pulses, cut-ins).
-    fx: { banner: '', bannerT: 0, shake: 0, warpFlash: 0, scanPulse: null, cutIn: null, cutInT: 0 },
+    fx: { banner: '', bannerT: 0, shake: 0, warpFlash: 0, scanPulse: null, cutIn: null, cutInT: 0, firework: null },
   };
 
   const game = { state, rng };
@@ -307,6 +307,10 @@ export function createGame(seed) {
     if (fx.scanPulse) {
       fx.scanPulse.t += dt;
       if (fx.scanPulse.t > 1.2) fx.scanPulse = null;
+    }
+    if (fx.firework) {
+      fx.firework.t += dt;
+      if (fx.firework.t > 1.4) fx.firework = null;
     }
   };
 
@@ -772,6 +776,7 @@ export function createGame(seed) {
     state.data += gain;
     state.stats.scans += 1;
     state.fx.scanPulse = { x: near.pos.x, y: near.pos.y, r: planet.radius, t: 0 };
+    state.fx.firework = { x: near.pos.x, y: near.pos.y, color: PLANET_TYPES[planet.type].color, seed: planet.surfaceSeed || 1, t: 0 };
     const type = PLANET_TYPES[planet.type];
     game.addCodex('planet', `${type.name} world`, `${planet.name}: ${type.desc} Resources: ${planet.resources}.`);
     if (planet.anomaly) game.addCodex('anomaly', planet.anomaly, `Detected on ${planet.name} (${type.name} world).`);

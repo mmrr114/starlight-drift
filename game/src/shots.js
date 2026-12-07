@@ -3,7 +3,7 @@
 // autopilot (thrust toward the nearest unscanned planet, brake on approach, then scan and
 // land), so the frame is what a short game really looks like and the same seed always
 // gives the same frame. DOM-free: it takes a game and returns the screen to draw.
-import { ECONOMY, STEP } from './config.js';
+import { ECONOMY, PLANET_TYPES, STEP } from './config.js';
 import { planetPosition } from './sector.js';
 import { SCREEN_CODEX, SCREEN_EVENT, SCREEN_FLIGHT, SCREEN_RESULTS, SCREEN_STARMAP, SCREEN_STATION, SCREEN_TITLE } from './world.js';
 
@@ -104,9 +104,78 @@ function settlePending(game, guardianOption) {
  * Set `game` to the named scene (start, play or end; any other name is start) and return
  * the screen to draw over it and the best score to show.
  */
+/** Steer toward a fixed point until within `range` of it. */
+function flyToPoint(game, x, y, range) {
+  const state = game.state;
+  for (let step = 0; step < STEP_LIMIT; step += 1) {
+    if (state.result) return false;
+    const d = Math.hypot(state.ship.x - x, state.ship.y - y);
+    if (d <= range) return true;
+    game.stepFlight(STEP, steerTo(game, x, y));
+  }
+  return false;
+}
+
+/** Freeze the scan pulse and discovery firework mid-bloom at the nearest scanned planet. */
+function freezeDiscoveryFx(game) {
+  const state = game.state;
+  const sys = game.currentSystem();
+  const scanned = sys.planets.filter((p) => state.scanned.includes(p.id));
+  if (scanned.length === 0) return;
+  let best = null;
+  let bestD = Infinity;
+  for (const planet of scanned) {
+    const pos = planetPosition(sys, planet, state.time);
+    const d = Math.hypot(state.ship.x - pos.x, state.ship.y - pos.y);
+    if (d < bestD) {
+      bestD = d;
+      best = { planet, pos };
+    }
+  }
+  if (!best) return;
+  state.fx.scanPulse = { x: best.pos.x, y: best.pos.y, r: best.planet.radius, t: 0.45 };
+  state.fx.firework = { x: best.pos.x, y: best.pos.y, color: PLANET_TYPES[best.planet.type].color, seed: best.planet.surfaceSeed || 1, t: 0.5 };
+}
+
 export function stageShot(name, game) {
   const state = game.state;
-  if (name === 'play') {
+  if (name === 'blackhole' || name === 'play') {
+    state.screen = SCREEN_FLIGHT;
+    // The Nyx black hole: warp in, scan the nearest world for a firework burst,
+    // then hold off the accretion disk so the disk, the ship and the scan
+    // pulse all share the frame.
+    game.warpTo(4);
+    scanNearest(game);
+    flyToPoint(game, 715, 215, 30);
+    freezeDiscoveryFx(game);
+    state.hull = state.maxHull; // the frame is about the wonder, not the wear of getting there
+    state.message = '';
+    state.messageT = 0;
+    state.fx.banner = 'EVENT HORIZON — NYX BLACK HOLE';
+    state.fx.bannerT = 1.9; // pop = 1: the banner at its designed size, clear of the ship
+    state.fx.cutIn = 'ilya';
+    state.fx.cutInT = 2.5;
+    state.screen = SCREEN_FLIGHT;
+    return { screen: SCREEN_FLIGHT, best: game.computeScore().total };
+  }
+  if (name === 'supernova') {
+    state.screen = SCREEN_FLIGHT;
+    // The Kestrel supernova remnant, framed the same way.
+    game.warpTo(2);
+    scanNearest(game);
+    flyToPoint(game, 700, 210, 30);
+    freezeDiscoveryFx(game);
+    state.hull = state.maxHull; // the frame is about the wonder, not the wear of getting there
+    state.message = '';
+    state.messageT = 0;
+    state.fx.banner = 'SUPERNOVA REMNANT — KESTREL';
+    state.fx.bannerT = 1.9; // pop = 1: the banner at its designed size, clear of the ship
+    state.fx.cutIn = 'ilya';
+    state.fx.cutInT = 2.5;
+    state.screen = SCREEN_FLIGHT;
+    return { screen: SCREEN_FLIGHT, best: game.computeScore().total };
+  }
+  if (name === 'climax') {
     state.screen = SCREEN_FLIGHT;
     // Recover the first two beacons through the real rules to wake the Guardian,
     // then take the FIGHT and fly at it until a volley is in flight and the

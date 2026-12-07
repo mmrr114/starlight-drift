@@ -28,6 +28,26 @@ every system flies denser: deeper parallax nebulae, drifting debris, distant
 traffic on slow lanes and a busier station approach. Losing the Guardian fight
 only sends it dormant — repair at the station and re-engage.
 
+**v4 — the visual spectacle pass:** the sky is alive now — breathing nebulae,
+shooting stars and a rare comet crossing the sector. Two systems are visual
+set-pieces: **Kestrel**, a supernova remnant of expanding coloured gas shells
+and drifting debris arcs, and **Nyx**, a black hole with a glowing accretion
+disk, a bent-starlight ring and infalling particles — both named on the star
+map and in the codex, with the same rules as everywhere else. Planets put on
+a show of their own: lava worlds pulse with glowing cracks and rising embers,
+ice worlds shimmer with aurora curtains, ocean worlds carry a travelling
+sun-glint, crystalline worlds catch the light in faceted gems, and ringed
+giants wear grand multi-band rings with their shadow on the disc. The Astraea
+flies a richer layered engine trail, warps in through a light bloom, scans
+with a rainbow-edged wave and a firework burst in the planet's own colours,
+and the Guardian's volleys now burn with glow trails around a pulsing core.
+Landings open on animated panoramas — drifting clouds, aurora, ember fall or
+firefly spores, by world. The title screen glides the Astraea across a
+drifting nebula past six rim-lit, gently bobbing officers; gold trim runs
+through every panel, banners sweep with light, and screen changes wipe
+through star-streaks. The play screenshot is the Nyx black hole; the Guardian
+climax still stages under `?shot=climax`.
+
 **Signature gameplay:** skim a star to charge a **gravity slingshot** and ride
 the burst out for bonus survey data; dive **ion storms** for the rich caches
 hidden in their calm cores; board rare **derelict ships** for salvage, hazards

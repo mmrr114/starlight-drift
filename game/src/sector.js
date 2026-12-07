@@ -28,6 +28,16 @@ function planetName(random) {
 
 const THEME_KEYS = ['ember', 'ice', 'verdant', 'void'];
 
+// Visual set-pieces, assigned by system index (never by RNG, so the sector's
+// seeded stream — and every planet, storm and beacon it deals — is untouched).
+// Kestrel is a supernova remnant, Nyx a black hole: pure spectacle, the same
+// scan/storm/landing rules as everywhere else.
+const SHOWPIECES = { 2: 'supernova', 4: 'blackhole' };
+export const SHOWPIECE_LABELS = {
+  supernova: { name: 'Supernova Remnant', short: 'SUPERNOVA REMNANT', color: '#ff9d5c' },
+  blackhole: { name: 'Black Hole', short: 'BLACK HOLE', color: '#e8b64c' },
+};
+
 /**
  * Build the whole sector. `random` is a seeded mulberry32 stream; calling this twice
  * with the same seed returns deep-equal sectors.
@@ -117,6 +127,7 @@ export function generateSector(random) {
       map: MAP_SPOTS[index],
       planets,
       theme: isHome ? 'void' : pick(random, THEME_KEYS),
+      showpiece: SHOWPIECES[index] || null,
       storms,
       derelicts,
     };
